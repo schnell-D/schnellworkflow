@@ -313,7 +313,7 @@ export const LogTab: React.FC<LogTabProps> = ({
             </p>
           </div>
 
-          {/* Kanan: Status 1-ketukan & Menu 3 Titik */}
+          {/* Kanan: Status 1-ketukan, Ikon Edit & Menu 3 Titik */}
           <div className="flex items-center justify-end gap-1.5 shrink-0">
             <button
               type="button"
@@ -327,6 +327,19 @@ export const LogTab: React.FC<LogTabProps> = ({
             >
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               <span>{log.status}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOpenMenuLogId(null);
+                setFormModalState({ isOpen: true, editingLog: log });
+              }}
+              title="Edit Jenis & Dari catatan"
+              aria-label="Edit catatan"
+              className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] rounded-xl text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 flex items-center justify-center transition-colors"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
             </button>
 
             <div className="relative" data-log-menu>

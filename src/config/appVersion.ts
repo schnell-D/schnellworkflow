@@ -10,12 +10,17 @@ export interface AppVersionEntry {
  * - "Besar:" menaikkan angka depan dan mereset angka belakang ke 0 (mis. 1.0 -> 2.0)
  * - "Kecil:" menaikkan angka belakang saja (mis. 1.0 -> 1.1 -> 1.2)
  */
-export const APP_VERSION = '4.0';
+export const APP_VERSION = '4.1';
 
 /**
  * Riwayat versi aplikasi (diurutkan dari terbaru ke terlama).
  */
 export const APP_VERSION_HISTORY: readonly AppVersionEntry[] = [
+  {
+    version: '4.1',
+    date: '2 Des 2026',
+    description: 'Perbaiki aturan penghitung revisi agar hanya menghitung Revisi dari Penulis/Editor/Coped/Penerbit, tambah ikon edit cepat pada semua catatan, dan tampilkan rincian penjelasan hitungan di detail buku',
+  },
   {
     version: '4.0',
     date: '1 Des 2026',

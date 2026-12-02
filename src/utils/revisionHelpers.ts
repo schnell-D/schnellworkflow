@@ -1,5 +1,7 @@
 import { BookJob, BookLog, PaketType, RevisionSettings } from '../types';
-import { PAKET_LIST } from '../config/masterData';
+import { KODE_DARI_MAP, PAKET_LIST } from '../config/masterData';
+import { normalizeLogJenis } from '../config/logConstants';
+import { sortLogsLatestFirst } from './logHelpers';
 import { resolveSavedInvoiceNumber } from './invoiceHistoryHelpers';
 
 export const DEFAULT_REVISION_SETTINGS: RevisionSettings = {
@@ -11,9 +13,11 @@ export const DEFAULT_REVISION_SETTINGS: RevisionSettings = {
 const EXTERNAL_REVISION_SENDERS = new Set([
   'penulis',
   'editor',
+  'coped',
   'penerbit',
   'p',
   'e',
+  'c',
   'n',
 ]);
 
@@ -61,8 +65,9 @@ export function hasUnconfiguredRevisionFee(settings: RevisionSettings): boolean 
 
 /**
  * Mengecek apakah catatan log termasuk Revisi (R) yang berasal dari pihak luar:
- * Penulis (P), Editor (E), atau Penerbit (N).
- * Catatan dari Saya (S), Coped (C), Korektor (K), kosong (-), atau Lama tidak dihitung.
+ * Penulis (P), Editor (E), Coped (C), atau Penerbit (N).
+ * Jenis selain Revisi (Pertanyaan, Tambahan naskah, Masalah, Info) dan catatan dari
+ * Saya (S), Korektor (K), kosong (-), atau Lama tidak dihitung.
  */
 export function isExternalRevisionLog(
   log: Pick<BookLog, 'jenis' | 'dari'> & { isi?: string }
@@ -301,5 +306,126 @@ export function getRevisionExceedWarningForEdit(
     nextTotalRevisi,
     batasGratis: info.batasGratis,
     biayaPerRevisi: info.biayaPerRevisi,
+  };
+}
+
+export interface RevisionLogBreakdownItem {
+  log: BookLog;
+  counted: boolean;
+  reason: string;
+}
+
+export interface BookRevisionExplanation {
+  info: BookRevisionInfo;
+  countedItems: RevisionLogBreakdownItem[];
+  excludedItems: RevisionLogBreakdownItem[];
+}
+
+function formatExternalSenderLabel(rawDari: string): string {
+  const trimmed = rawDari.trim();
+  if (!trimmed) return '-';
+  const upper = trimmed.toUpperCase();
+  if (upper in KODE_DARI_MAP && KODE_DARI_MAP[upper]) {
+    return KODE_DARI_MAP[upper];
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower === 'penulis') return 'Penulis';
+  if (lower === 'editor') return 'Editor';
+  if (lower === 'coped') return 'Coped';
+  if (lower === 'penerbit') return 'Penerbit';
+  return trimmed;
+}
+
+export function getRevisionLogBreakdown(
+  log: BookLog
+): RevisionLogBreakdownItem {
+  if (isExternalRevisionLog(log)) {
+    const dariNorm = String(log.dari || '').trim().toLowerCase();
+    const isReopenLog =
+      typeof log.isi === 'string' &&
+      log.isi.trim().toLowerCase().startsWith('dibuka kembali setelah final:') &&
+      !EXTERNAL_REVISION_SENDERS.has(dariNorm);
+
+    return {
+      log,
+      counted: true,
+      reason: isReopenLog
+        ? 'Revisi (buka kembali pasca-final)'
+        : `Revisi dari ${formatExternalSenderLabel(log.dari)}`,
+    };
+  }
+
+  const jenisNorm = String(log.jenis || '').trim().toLowerCase();
+  if (jenisNorm !== 'revisi' && jenisNorm !== 'r') {
+    const jenisLabel = normalizeLogJenis(log.jenis);
+    return {
+      log,
+      counted: false,
+      reason: jenisLabel,
+    };
+  }
+
+  const dariTrimmed = String(log.dari || '').trim();
+  const dariNorm = dariTrimmed.toLowerCase();
+  if (!dariNorm || dariNorm === '-') {
+    return {
+      log,
+      counted: false,
+      reason: 'tanpa pengirim (-)',
+    };
+  }
+  if (dariNorm === 'lama') {
+    return {
+      log,
+      counted: false,
+      reason: 'catatan lama (Lama)',
+    };
+  }
+  if (dariNorm === 'saya' || dariNorm === 's') {
+    return {
+      log,
+      counted: false,
+      reason: 'dari Saya',
+    };
+  }
+  if (dariNorm === 'korektor' || dariNorm === 'k') {
+    return {
+      log,
+      counted: false,
+      reason: 'dari Korektor',
+    };
+  }
+
+  return {
+    log,
+    counted: false,
+    reason: `dari ${dariTrimmed}`,
+  };
+}
+
+export function explainBookRevisionCalculation(
+  book: BookJob,
+  logsForBook: readonly BookLog[],
+  settings: RevisionSettings = DEFAULT_REVISION_SETTINGS
+): BookRevisionExplanation {
+  const info = computeBookRevisionInfo(book, logsForBook, settings);
+  const sorted = [...logsForBook].sort(sortLogsLatestFirst);
+
+  const countedItems: RevisionLogBreakdownItem[] = [];
+  const excludedItems: RevisionLogBreakdownItem[] = [];
+
+  for (const log of sorted) {
+    const item = getRevisionLogBreakdown(log);
+    if (item.counted) {
+      countedItems.push(item);
+    } else {
+      excludedItems.push(item);
+    }
+  }
+
+  return {
+    info,
+    countedItems,
+    excludedItems,
   };
 }

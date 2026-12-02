@@ -78,7 +78,7 @@ import {
 import {
   DEFAULT_REVISION_SETTINGS,
   RevisionExceedWarning,
-  computeBookRevisionInfo,
+  explainBookRevisionCalculation,
   getRevisionExceedWarningForCreate,
   getRevisionExceedWarningForEdit,
 } from '../utils/revisionHelpers';
@@ -295,6 +295,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
   const [isDeletingBook, setIsDeletingBook] = useState(false);
   const [isSavingTglSelesai, setIsSavingTglSelesai] = useState(false);
   const [isSavingRevisiAdjustment, setIsSavingRevisiAdjustment] = useState(false);
+  const [showRevisionBreakdown, setShowRevisionBreakdown] = useState(true);
   const [isReopenModalOpen, setIsReopenModalOpen] = useState(false);
   const [isExtraBillingFormOpen, setIsExtraBillingFormOpen] = useState(false);
   const [extraNominalInput, setExtraNominalInput] = useState<string>('0');
@@ -538,14 +539,16 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     });
   }, [book, activity, bookLogs, statusSelesai]);
 
-  const revisionInfo = useMemo(() => {
+  const revisionExplanation = useMemo(() => {
     if (!book) return null;
-    return computeBookRevisionInfo(
+    return explainBookRevisionCalculation(
       { ...book, paket: draftPaket },
       bookLogs,
       revisionSettings
     );
   }, [book, draftPaket, bookLogs, revisionSettings]);
+
+  const revisionInfo = revisionExplanation?.info ?? null;
 
   const finalCycleBadge = useMemo(() => {
     if (!book) return null;
@@ -1389,54 +1392,186 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
             </div>
           </div>
 
-          {/* Penyesuaian Manual Hitungan Revisi (+/-) */}
-          {revisionInfo && (
-            <div className="px-4 sm:px-6 py-2.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 bg-white/60 dark:bg-slate-900/40">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                  Hitungan Revisi:
-                </span>
-                <RevisionChip
-                  totalRevisi={revisionInfo.totalRevisi}
-                  batasGratis={revisionInfo.batasGratis}
-                />
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Otomatis {revisionInfo.autoCount} · Penyesuaian manual:{' '}
-                  <strong className="tabular-nums text-slate-700 dark:text-slate-200">
-                    {revisionInfo.penyesuaian > 0
-                      ? `+${revisionInfo.penyesuaian}`
-                      : revisionInfo.penyesuaian}
-                  </strong>
-                </span>
+          {/* Penyesuaian Manual Hitungan Revisi (+/-) & Penjelasan Hitungan */}
+          {revisionInfo && revisionExplanation && (
+            <div className="px-4 sm:px-6 py-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2.5 bg-white/60 dark:bg-slate-900/40">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                    Hitungan Revisi:
+                  </span>
+                  <RevisionChip
+                    totalRevisi={revisionInfo.totalRevisi}
+                    batasGratis={revisionInfo.batasGratis}
+                  />
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Otomatis {revisionInfo.autoCount} · Penyesuaian manual:{' '}
+                    <strong className="tabular-nums text-slate-700 dark:text-slate-200">
+                      {revisionInfo.penyesuaian > 0
+                        ? `+${revisionInfo.penyesuaian}`
+                        : revisionInfo.penyesuaian}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowRevisionBreakdown((prev) => !prev)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors"
+                  >
+                    <span>
+                      {showRevisionBreakdown
+                        ? 'Sembunyikan rincian'
+                        : `Lihat rincian (${bookLogs.length})`}
+                    </span>
+                    {showRevisionBreakdown ? (
+                      <ChevronUp className="w-3 h-3" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isSavingRevisiAdjustment || revisionInfo.totalRevisi <= 0}
+                    onClick={() => {
+                      void handleAdjustRevisi(-1);
+                    }}
+                    aria-label="Kurangi hitungan revisi"
+                    className="min-w-[36px] min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="min-w-[44px] text-center text-xs font-extrabold tabular-nums text-slate-800 dark:text-slate-100">
+                    {revisionInfo.totalRevisi}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isSavingRevisiAdjustment}
+                    onClick={() => {
+                      void handleAdjustRevisi(1);
+                    }}
+                    aria-label="Tambah hitungan revisi"
+                    className="min-w-[36px] min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  disabled={isSavingRevisiAdjustment || revisionInfo.totalRevisi <= 0}
-                  onClick={() => {
-                    void handleAdjustRevisi(-1);
-                  }}
-                  aria-label="Kurangi hitungan revisi"
-                  className="min-w-[36px] min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <span className="min-w-[44px] text-center text-xs font-extrabold tabular-nums text-slate-800 dark:text-slate-100">
-                  {revisionInfo.totalRevisi}
-                </span>
-                <button
-                  type="button"
-                  disabled={isSavingRevisiAdjustment}
-                  onClick={() => {
-                    void handleAdjustRevisi(1);
-                  }}
-                  aria-label="Tambah hitungan revisi"
-                  className="min-w-[36px] min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
+              {showRevisionBreakdown && (
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/70 p-3 space-y-2.5 text-[11px] leading-relaxed">
+                  <p className="text-slate-600 dark:text-slate-300">
+                    Dihitung otomatis:{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {revisionExplanation.countedItems.length} catatan Revisi
+                    </strong>{' '}
+                    (dari Penulis, Editor, Coped, atau Penerbit), penyesuaian manual{' '}
+                    <strong className="tabular-nums text-slate-900 dark:text-white">
+                      {revisionInfo.penyesuaian > 0
+                        ? `+${revisionInfo.penyesuaian}`
+                        : revisionInfo.penyesuaian}
+                    </strong>
+                    , dan{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {revisionExplanation.excludedItems.length} catatan
+                    </strong>{' '}
+                    tidak dihitung. Total akhir:{' '}
+                    <strong className="tabular-nums text-slate-900 dark:text-white">
+                      {revisionInfo.totalRevisi}
+                    </strong>
+                    {revisionInfo.autoCount + revisionInfo.penyesuaian < 0
+                      ? ' (dibatasi minimal 0).'
+                      : '.'}
+                  </p>
+
+                  {bookLogs.length > 0 && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      <div className="rounded-lg border border-emerald-200/80 dark:border-emerald-900/60 bg-white/90 dark:bg-slate-900/80 p-2.5 space-y-1.5">
+                        <div className="font-bold text-emerald-700 dark:text-emerald-300">
+                          Revisi yang dihitung ({revisionExplanation.countedItems.length})
+                        </div>
+                        {revisionExplanation.countedItems.length === 0 ? (
+                          <p className="text-slate-500 dark:text-slate-400">
+                            Belum ada catatan Revisi dari Penulis, Editor, Coped, atau Penerbit.
+                          </p>
+                        ) : (
+                          <ul className="space-y-1 max-h-40 overflow-y-auto pr-1">
+                            {revisionExplanation.countedItems.map((item, idx) => (
+                              <li
+                                key={item.log.id || `counted-${idx}`}
+                                className="flex items-start justify-between gap-2 text-slate-700 dark:text-slate-200 border-b last:border-b-0 border-slate-100 dark:border-slate-800 pb-1 last:pb-0"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <span className="font-semibold text-slate-500 dark:text-slate-400 mr-1.5">
+                                    {formatLogDateShort(item.log.tanggal)}
+                                  </span>
+                                  <span className="font-bold text-emerald-700 dark:text-emerald-300 mr-1.5">
+                                    [{item.log.dari.trim() || 'Buka kembali'}]
+                                  </span>
+                                  <span className="break-words">{item.log.isi}</span>
+                                </div>
+                                {onUpdateBookLog && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingLogModal(item.log)}
+                                    title="Edit Jenis / Dari catatan ini"
+                                    aria-label="Edit catatan"
+                                    className="p-1 rounded-md text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 shrink-0"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+
+                      <div className="rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white/90 dark:bg-slate-900/80 p-2.5 space-y-1.5">
+                        <div className="font-bold text-slate-700 dark:text-slate-300">
+                          Tidak dihitung ({revisionExplanation.excludedItems.length})
+                        </div>
+                        {revisionExplanation.excludedItems.length === 0 ? (
+                          <p className="text-slate-500 dark:text-slate-400">
+                            Semua catatan pada buku ini masuk ke hitungan revisi.
+                          </p>
+                        ) : (
+                          <ul className="space-y-1 max-h-40 overflow-y-auto pr-1">
+                            {revisionExplanation.excludedItems.map((item, idx) => (
+                              <li
+                                key={item.log.id || `excluded-${idx}`}
+                                className="flex items-start justify-between gap-2 text-slate-600 dark:text-slate-300 border-b last:border-b-0 border-slate-100 dark:border-slate-800 pb-1 last:pb-0"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <span className="font-semibold text-slate-400 dark:text-slate-500 mr-1.5">
+                                    {formatLogDateShort(item.log.tanggal)}
+                                  </span>
+                                  <span className="inline-block px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold mr-1.5">
+                                    {item.reason}
+                                  </span>
+                                  <span className="break-words">{item.log.isi}</span>
+                                </div>
+                                {onUpdateBookLog && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingLogModal(item.log)}
+                                    title="Edit Jenis / Dari catatan ini"
+                                    aria-label="Edit catatan"
+                                    className="p-1 rounded-md text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 shrink-0"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -3154,6 +3289,21 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
                                 }`}
                               >
                                 {log.status}
+                              </button>
+                            )}
+
+                            {onUpdateBookLog && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenLogMenuId(null);
+                                  setEditingLogModal(log);
+                                }}
+                                title="Edit Jenis & Dari catatan"
+                                aria-label="Edit catatan"
+                                className="min-w-[34px] min-h-[34px] rounded-xl text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 flex items-center justify-center transition-colors"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
                               </button>
                             )}
 

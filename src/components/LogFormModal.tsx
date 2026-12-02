@@ -5,7 +5,9 @@ import {
   LOG_DARI_SUGGESTIONS,
   LOG_JENIS_OPTIONS,
   LOG_STATUS_OPTIONS,
+  normalizeLogJenis,
 } from '../config/logConstants';
+import { normalizeLogDariInput } from '../config/masterData';
 import { getTodayIsoDate } from '../utils/bookHelpers';
 
 interface LogFormModalProps {
@@ -50,16 +52,16 @@ export const LogFormModal: React.FC<LogFormModalProps> = ({
       setSelectedBookId(editingLog.bookId);
       setTanggal(editingLog.tanggal || getTodayIsoDate());
       setNoDate(editingLog.tanggal === null);
-      const trimmedDari = (editingLog.dari || '').trim();
-      const isKnown = trimmedDari === '' || LOG_DARI_SUGGESTIONS.includes(trimmedDari);
+      const normalizedDari = normalizeLogDariInput(editingLog.dari);
+      const isKnown = normalizedDari === '' || LOG_DARI_SUGGESTIONS.includes(normalizedDari);
       if (isKnown) {
-        setDariChip(trimmedDari);
+        setDariChip(normalizedDari);
         setCustomDari('');
       } else {
         setDariChip('__lainnya__');
-        setCustomDari(trimmedDari);
+        setCustomDari(normalizedDari);
       }
-      setJenis(editingLog.jenis);
+      setJenis(normalizeLogJenis(editingLog.jenis));
       setStatus(editingLog.status);
       setIsi(editingLog.isi);
     } else {

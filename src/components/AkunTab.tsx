@@ -567,7 +567,7 @@ export const AkunTab: React.FC<AkunTabProps> = ({
                   <span>Batas Revisi Gratis &amp; Biaya Tambahan per Paket</span>
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Menghitung catatan jenis Revisi (R) dari Penulis (P), Editor (E), atau Penerbit (N). Bawaan batas gratis: 3 kali.
+                  Menghitung catatan jenis Revisi (R) dari Penulis (P), Editor (E), Coped (C), atau Penerbit (N). Bawaan batas gratis: 3 kali.
                 </div>
               </div>
               <button
