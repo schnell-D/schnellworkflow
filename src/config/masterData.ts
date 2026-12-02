@@ -39,6 +39,7 @@ export const STATUS_WORKFLOW_LIST: readonly string[] = [
   'Nunggu ACC Cetak',
   'Sudah siap cetak',
   'Selesai',
+  'Koreksi Pasca-Final',
   'Masalah saat Kor penulis',
 ] as const;
 
@@ -108,12 +109,17 @@ export const DEFAULT_STATUS_KATEGORI: Record<StatusGroupKey, readonly string[]> 
     'Finishing Korektor',
     'Nunggu ISBN',
     'Nunggu ACC Cetak',
+    'Koreksi Pasca-Final',
   ],
   masalah: ['Masalah saat Kor penulis', 'Kendala Penulis'],
   finish: ['Sudah siap cetak', 'Selesai'],
 } as const;
 
-export const DEFAULT_STATUS_DI_SAYA: readonly string[] = ['Di Saya', 'Finishing Saya'] as const;
+export const DEFAULT_STATUS_DI_SAYA: readonly string[] = [
+  'Di Saya',
+  'Finishing Saya',
+  'Koreksi Pasca-Final',
+] as const;
 export const DEFAULT_STATUS_SELESAI = 'Selesai';
 export const DEFAULT_BATAS_HARI_TERLAMBAT = 3;
 
@@ -299,6 +305,7 @@ export function isBookDiSaya(
 ): boolean {
   const norm = String(status || '').trim().toLowerCase();
   if (!norm) return false;
+  if (norm === 'koreksi pasca-final') return true;
   return statusDiSayaList.some((s) => s.trim().toLowerCase() === norm);
 }
 

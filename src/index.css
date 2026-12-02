@@ -130,3 +130,35 @@
   page-break-inside: avoid;
 }
 
+.draft-watermark-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 15;
+}
+
+.draft-watermark-text {
+  transform: rotate(-32deg);
+  font-size: clamp(2.4rem, 7vw, 4.75rem);
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(225, 29, 72, 0.13);
+  border: 6px solid rgba(225, 29, 72, 0.14);
+  padding: 0.35em 0.8em;
+  border-radius: 1rem;
+  white-space: nowrap;
+  user-select: none;
+}
+
+@media print {
+  .draft-watermark-text {
+    color: rgba(185, 28, 28, 0.18) !important;
+    border-color: rgba(185, 28, 28, 0.18) !important;
+  }
+}
+

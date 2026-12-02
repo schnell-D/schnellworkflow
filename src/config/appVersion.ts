@@ -10,12 +10,22 @@ export interface AppVersionEntry {
  * - "Besar:" menaikkan angka depan dan mereset angka belakang ke 0 (mis. 1.0 -> 2.0)
  * - "Kecil:" menaikkan angka belakang saja (mis. 1.0 -> 1.1 -> 1.2)
  */
-export const APP_VERSION = '2.3';
+export const APP_VERSION = '4.0';
 
 /**
  * Riwayat versi aplikasi (diurutkan dari terbaru ke terlama).
  */
 export const APP_VERSION_HISTORY: readonly AppVersionEntry[] = [
+  {
+    version: '4.0',
+    date: '1 Des 2026',
+    description: 'Pisahkan pratinjau draf & terbit invoice resmi, penomoran otomatis berurutan, catat Tgl Kirim, batalkan invoice, isi nomor invoice lama, dan fitur Buka Kembali koreksi pasca-final',
+  },
+  {
+    version: '3.0',
+    date: '28 Nov 2026',
+    description: 'Tambah penghitung revisi per buku, peringatan batas revisi gratis, notifikasi & filter, penyesuaian manual, dan biaya revisi tambahan di invoice',
+  },
   {
     version: '2.3',
     date: '23 Nov 2026',

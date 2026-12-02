@@ -246,6 +246,15 @@ export function getStatusProgresConfig(status: StatusProgresType) {
         dot: 'bg-sky-500',
         hex: '#0EA5E9',
       };
+    case 'Koreksi Pasca-Final':
+      return {
+        label: 'Koreksi Pasca-Final',
+        bg: 'bg-orange-50 dark:bg-orange-950/40',
+        text: 'text-orange-700 dark:text-orange-400',
+        border: 'border-orange-200 dark:border-orange-800',
+        dot: 'bg-orange-500',
+        hex: '#EA580C',
+      };
     case 'Masalah saat Kor penulis':
       return {
         label: 'Masalah Kor Penulis',
@@ -349,6 +358,14 @@ export function getStatusProgressPercent(status: StatusProgresType): {
         barBg: 'bg-purple-600',
         badgeBg: 'bg-purple-50 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300',
         textClass: 'text-purple-600 dark:text-purple-400',
+      };
+    case 'Koreksi Pasca-Final':
+      return {
+        percent: 80,
+        label: 'Koreksi Pasca-Final',
+        barBg: 'bg-orange-500',
+        badgeBg: 'bg-orange-50 text-orange-700 dark:bg-orange-950/50 dark:text-orange-300',
+        textClass: 'text-orange-600 dark:text-orange-400',
       };
     case 'Sudah siap cetak':
       return {

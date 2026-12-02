@@ -33,8 +33,11 @@ import {
   AuthUser,
   BookJob,
   BookLog,
+  InvoiceRecord,
+  InvoiceRecordItem,
   LastImportRecord,
   RevisionNote,
+  RevisionSettings,
 } from '../types';
 import {
   computeDerivedBookFields,
@@ -42,6 +45,7 @@ import {
   sanitizeBookUpdatesForFirestore,
   serializeBookForFirestore,
 } from '../utils/bookHelpers';
+import { normalizeRevisionSettings } from '../utils/revisionHelpers';
 import { normalizeLogJenis, normalizeLogStatus } from '../config/logConstants';
 import { StatusGroupKey } from '../config/masterData';
 
@@ -408,6 +412,7 @@ export interface SyncedUserData {
     Standart: number;
     Premium: number;
   };
+  revisionSettings?: RevisionSettings;
   dummyStatuses?: Record<number, string>;
   bookNotes?: Record<number, any[]>;
   customStatuses?: string[];
@@ -416,6 +421,8 @@ export interface SyncedUserData {
   statusSelesai?: string;
   batasHariTerlambat?: number;
   bukuViewMode?: 'daftar' | 'kartu';
+  nextInvoiceNumber?: number | null;
+  legacyInvoiceTglKirim?: Record<string, string>;
   logsMigrated?: boolean;
   lastImport?: LastImportRecord | null;
   updatedAt?: string;
@@ -464,6 +471,9 @@ export async function saveUserCloudData(
   if (data.packageRates !== undefined) {
     payload.packageRates = data.packageRates;
   }
+  if (data.revisionSettings !== undefined) {
+    payload.revisionSettings = normalizeRevisionSettings(data.revisionSettings);
+  }
   if (data.dummyStatuses !== undefined) {
     payload.dummyStatuses = data.dummyStatuses;
   }
@@ -490,6 +500,29 @@ export async function saveUserCloudData(
   }
   if (data.bukuViewMode !== undefined) {
     payload.bukuViewMode = data.bukuViewMode === 'kartu' ? 'kartu' : 'daftar';
+  }
+  if (data.nextInvoiceNumber !== undefined) {
+    if (data.nextInvoiceNumber === null) {
+      payload.nextInvoiceNumber = null;
+    } else {
+      const seq = Number(data.nextInvoiceNumber);
+      if (!Number.isNaN(seq) && seq >= 1 && seq <= 999999) {
+        payload.nextInvoiceNumber = Math.trunc(seq);
+      }
+    }
+  }
+  if (data.legacyInvoiceTglKirim !== undefined) {
+    const cleanMap: Record<string, string> = {};
+    if (data.legacyInvoiceTglKirim && typeof data.legacyInvoiceTglKirim === 'object') {
+      Object.entries(data.legacyInvoiceTglKirim).forEach(([k, v]) => {
+        const cleanKey = String(k || '').trim().toLowerCase();
+        const cleanDate = normalizeIsoDate(v).value;
+        if (cleanKey && cleanDate) {
+          cleanMap[cleanKey] = cleanDate;
+        }
+      });
+    }
+    payload.legacyInvoiceTglKirim = cleanMap;
   }
   if (data.logsMigrated !== undefined) {
     payload.logsMigrated = Boolean(data.logsMigrated);
@@ -1085,4 +1118,179 @@ export async function rollbackLastImport(
     handleFirestoreError(error, OperationType.DELETE, `users/${userId}`);
   }
 }
+
+// ============================================================================
+// KOLEKSI INVOICE RESMI: users/{uid}/invoices
+// ============================================================================
+
+function sanitizeInvoiceItems(items: InvoiceRecordItem[] | undefined): InvoiceRecordItem[] {
+  if (!Array.isArray(items)) return [];
+  return items.map((item) => ({
+    itemType: item.itemType === 'tagihan_tambahan' ? 'tagihan_tambahan' : 'book',
+    ...(item.bookId ? { bookId: String(item.bookId) } : {}),
+    bookNo: Number(item.bookNo || 0),
+    judul: String(item.judul || '').trim() || 'Tanpa Judul',
+    penulis: String(item.penulis || '').trim() || 'Tanpa Penulis',
+    halaman: Math.max(0, Math.round(Number(item.halaman || 0))),
+    paket: item.paket === 'Premium' || item.paket === 'Basic' ? item.paket : 'Standart',
+    task: item.task === 'Desain' ? 'Desain' : 'Layout',
+    tglSelesai: normalizeIsoDate(item.tglSelesai).value,
+    nilaiJasa: Math.max(0, Math.round(Number(item.nilaiJasa || 0))),
+    revisiBerbayarSnapshot: Math.max(0, Math.trunc(Number(item.revisiBerbayarSnapshot || 0))),
+    biayaRevisiSnapshot: Math.max(0, Math.round(Number(item.biayaRevisiSnapshot || 0))),
+    tarifRevisiSnapshot: Math.max(0, Math.round(Number(item.tarifRevisiSnapshot || 0))),
+    extraFees: Array.isArray(item.extraFees)
+      ? item.extraFees.map((ef) => ({
+          id: String(ef.id || ''),
+          keterangan: String(ef.keterangan || '').trim(),
+          nominal: Math.max(0, Math.round(Number(ef.nominal || 0))),
+        }))
+      : [],
+    tagihanTambahanId: item.tagihanTambahanId ? String(item.tagihanTambahanId) : null,
+    keteranganTambahan: item.keteranganTambahan ? String(item.keteranganTambahan).trim() : null,
+    subtotal: Math.max(0, Math.round(Number(item.subtotal || 0))),
+  }));
+}
+
+export function subscribeUserInvoices(
+  userId: string,
+  onInvoices: (invoices: InvoiceRecord[]) => void,
+  onError?: (errMessage: string) => void
+): () => void {
+  if (!userId || !auth.currentUser || auth.currentUser.uid !== userId) {
+    return () => {};
+  }
+
+  const path = `users/${userId}/invoices`;
+  const q = query(collection(db, 'users', userId, 'invoices'), orderBy('tglInvoice', 'desc'));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: InvoiceRecord[] = snapshot.docs.map((docSnap) => {
+        const d = docSnap.data() as Partial<InvoiceRecord>;
+        return {
+          id: docSnap.id,
+          noInvoice: String(d.noInvoice || '').trim(),
+          tglInvoice: normalizeIsoDate(d.tglInvoice).value || '',
+          dueDateDays: Number(d.dueDateDays || 14),
+          dueDate: normalizeIsoDate(d.dueDate).value || '',
+          clientName: String(d.clientName || '').trim(),
+          clientAddress: d.clientAddress ? String(d.clientAddress).trim() : null,
+          defaultTask: d.defaultTask === 'Desain' ? 'Desain' : 'Layout',
+          items: sanitizeInvoiceItems(d.items),
+          subtotalJasa: Number(d.subtotalJasa || 0),
+          totalBiayaRevisi: Number(d.totalBiayaRevisi || 0),
+          totalExtra: Number(d.totalExtra || 0),
+          totalTagihan: Number(d.totalTagihan || 0),
+          status: d.status === 'Batal' ? 'Batal' : 'Terbit',
+          tglKirim: normalizeIsoDate(d.tglKirim).value,
+          voidReason: d.voidReason ? String(d.voidReason).trim() : null,
+          voidedAt: normalizeIsoDate(d.voidedAt).value,
+          createdAt: typeof d.createdAt === 'string' ? d.createdAt : undefined,
+          updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : undefined,
+        };
+      });
+      onInvoices(list);
+    },
+    (error) => {
+      console.error('Firestore subscribeUserInvoices error:', path, error);
+      onError?.(getFirestoreErrorMessage(error));
+    }
+  );
+}
+
+export async function createInvoiceRecord(
+  userId: string,
+  invoice: Omit<InvoiceRecord, 'id' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  if (!userId || !auth.currentUser || auth.currentUser.uid !== userId) {
+    throw new Error('Sesi pengguna tidak aktif. Silakan login kembali.');
+  }
+
+  const path = `users/${userId}/invoices`;
+  const nowIso = new Date().toISOString();
+  const payload = {
+    noInvoice: String(invoice.noInvoice || '').trim(),
+    tglInvoice: normalizeIsoDate(invoice.tglInvoice).value || '',
+    dueDateDays: Math.max(1, Math.trunc(Number(invoice.dueDateDays || 14))),
+    dueDate: normalizeIsoDate(invoice.dueDate).value || '',
+    clientName: String(invoice.clientName || '').trim(),
+    clientAddress: invoice.clientAddress ? String(invoice.clientAddress).trim() : null,
+    defaultTask: invoice.defaultTask === 'Desain' ? 'Desain' : 'Layout',
+    items: sanitizeInvoiceItems(invoice.items),
+    subtotalJasa: Math.max(0, Math.round(Number(invoice.subtotalJasa || 0))),
+    totalBiayaRevisi: Math.max(0, Math.round(Number(invoice.totalBiayaRevisi || 0))),
+    totalExtra: Math.max(0, Math.round(Number(invoice.totalExtra || 0))),
+    totalTagihan: Math.max(0, Math.round(Number(invoice.totalTagihan || 0))),
+    status: invoice.status === 'Batal' ? 'Batal' : 'Terbit',
+    tglKirim: normalizeIsoDate(invoice.tglKirim).value,
+    voidReason: invoice.voidReason ? String(invoice.voidReason).trim() : null,
+    voidedAt: normalizeIsoDate(invoice.voidedAt).value,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  try {
+    const docRef = await addDoc(collection(db, 'users', userId, 'invoices'), payload);
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateInvoiceRecord(
+  userId: string,
+  invoiceId: string,
+  updates: Partial<InvoiceRecord>
+): Promise<void> {
+  if (!userId || !auth.currentUser || auth.currentUser.uid !== userId) {
+    throw new Error('Sesi pengguna tidak aktif. Silakan login kembali.');
+  }
+  if (!invoiceId) {
+    throw new Error('ID invoice tidak ditemukan.');
+  }
+
+  const path = `users/${userId}/invoices/${invoiceId}`;
+  const payload: Record<string, any> = {
+    updatedAt: new Date().toISOString(),
+  };
+
+  if ('noInvoice' in updates) payload.noInvoice = String(updates.noInvoice || '').trim();
+  if ('tglInvoice' in updates) payload.tglInvoice = normalizeIsoDate(updates.tglInvoice).value || '';
+  if ('dueDateDays' in updates) payload.dueDateDays = Math.max(1, Math.trunc(Number(updates.dueDateDays || 14)));
+  if ('dueDate' in updates) payload.dueDate = normalizeIsoDate(updates.dueDate).value || '';
+  if ('clientName' in updates) payload.clientName = String(updates.clientName || '').trim();
+  if ('clientAddress' in updates) {
+    payload.clientAddress = updates.clientAddress ? String(updates.clientAddress).trim() : null;
+  }
+  if ('status' in updates) payload.status = updates.status === 'Batal' ? 'Batal' : 'Terbit';
+  if ('tglKirim' in updates) payload.tglKirim = normalizeIsoDate(updates.tglKirim).value;
+  if ('voidReason' in updates) {
+    payload.voidReason = updates.voidReason ? String(updates.voidReason).trim() : null;
+  }
+  if ('voidedAt' in updates) payload.voidedAt = normalizeIsoDate(updates.voidedAt).value;
+  if ('items' in updates && Array.isArray(updates.items)) {
+    payload.items = sanitizeInvoiceItems(updates.items);
+  }
+  if ('subtotalJasa' in updates) {
+    payload.subtotalJasa = Math.max(0, Math.round(Number(updates.subtotalJasa || 0)));
+  }
+  if ('totalBiayaRevisi' in updates) {
+    payload.totalBiayaRevisi = Math.max(0, Math.round(Number(updates.totalBiayaRevisi || 0)));
+  }
+  if ('totalExtra' in updates) {
+    payload.totalExtra = Math.max(0, Math.round(Number(updates.totalExtra || 0)));
+  }
+  if ('totalTagihan' in updates) {
+    payload.totalTagihan = Math.max(0, Math.round(Number(updates.totalTagihan || 0)));
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', userId, 'invoices', invoiceId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 

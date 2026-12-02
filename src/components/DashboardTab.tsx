@@ -17,7 +17,7 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { ActivityEntry, BookJob, BookLog, KeuanganSubTab, StatusProgresType, TabType } from '../types';
+import { ActivityEntry, BookJob, BookLog, KeuanganSubTab, RevisionSettings, StatusProgresType, TabType } from '../types';
 import {
   getAvailableMonths,
   computeDashboardMetrics,
@@ -32,6 +32,13 @@ import {
   getStatusProgresConfig,
 } from '../utils/formatters';
 import { buildCombinedStatusList } from '../utils/bookHelpers';
+import { isBookCompletedStatus } from '../utils/invoiceHistoryHelpers';
+import {
+  DEFAULT_REVISION_SETTINGS,
+  buildLogsByBookKeyMap,
+  computeBookRevisionInfo,
+  getBookRevisionMapKey,
+} from '../utils/revisionHelpers';
 import { TargetGauge, WeeklyBarChart, StatusDonutChart } from './DashboardCharts';
 
 interface DashboardTabProps {
@@ -39,11 +46,14 @@ interface DashboardTabProps {
   logs?: BookLog[];
   activity?: ActivityEntry[];
   customStatuses?: string[];
+  statusSelesai?: string;
+  revisionSettings?: RevisionSettings;
   selectedMonth: string;
   onMonthChange: (monthKey: string) => void;
   monthlyTarget: number;
   onTabChange: (tab: TabType) => void;
   onOpenLogBaru?: () => void;
+  onOpenRevisionLimitBooks?: () => void;
   onNavigateKeuangan?: (subTab: KeuanganSubTab) => void;
   onOpenSettings: () => void;
   onFilterStatusFromChart?: (status: string) => void;
@@ -58,11 +68,14 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   logs = [],
   activity = [],
   customStatuses = [],
+  statusSelesai,
+  revisionSettings = DEFAULT_REVISION_SETTINGS,
   selectedMonth,
   onMonthChange,
   monthlyTarget,
   onTabChange,
   onOpenLogBaru,
+  onOpenRevisionLimitBooks,
   onNavigateKeuangan,
   onOpenSettings,
   onFilterStatusFromChart,
@@ -107,6 +120,24 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   });
 
   const attention = computeAttentionItems(books, 5);
+
+  const revisionLimitSummary = React.useMemo(() => {
+    const logsMap = buildLogsByBookKeyMap(books, logs);
+    let total = 0;
+    let exceeds = 0;
+    let atLimit = 0;
+    for (const book of books) {
+      if (isBookCompletedStatus(book.statusProgres, statusSelesai)) continue;
+      const bookLogs = logsMap.get(getBookRevisionMapKey(book)) || [];
+      const info = computeBookRevisionInfo(book, bookLogs, revisionSettings);
+      if (info.atOrOverLimit) {
+        total++;
+        if (info.exceedsLimit) exceeds++;
+        else atLimit++;
+      }
+    }
+    return { total, exceeds, atLimit };
+  }, [books, logs, statusSelesai, revisionSettings]);
 
   // Navigasi bulan
   const currentMonthIndex = availableMonths.findIndex((m) => m.key === selectedMonth);
@@ -393,6 +424,54 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           </div>
         </button>
       </div>
+
+      {/* Kartu Kecil: Buku Revisi Mencapai Batas (Klik untuk buka daftar terfilter) */}
+      <button
+        type="button"
+        onClick={() => {
+          if (onOpenRevisionLimitBooks) {
+            onOpenRevisionLimitBooks();
+          } else {
+            goToBukuFilter('Revisi Mencapai Batas');
+          }
+        }}
+        className={`w-full text-left rounded-2xl px-4 py-3 border shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex items-center justify-between gap-3 transition-colors duration-150 motion-reduce:transition-none ${
+          revisionLimitSummary.exceeds > 0
+            ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200 dark:border-rose-900/70 hover:border-rose-400'
+            : revisionLimitSummary.total > 0
+            ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-900/70 hover:border-amber-400'
+            : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-800'
+        }`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+              revisionLimitSummary.exceeds > 0
+                ? 'bg-rose-100 text-rose-600 dark:bg-rose-900/50 dark:text-rose-300'
+                : revisionLimitSummary.total > 0
+                ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300'
+                : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+            }`}
+          >
+            <AlertTriangle className="w-4 h-4" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+              Buku revisi mencapai batas:{' '}
+              <span className="tabular-nums">{revisionLimitSummary.total}</span>
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {revisionLimitSummary.total === 0
+                ? 'Belum ada buku aktif yang mencapai batas revisi gratis'
+                : `${revisionLimitSummary.exceeds} melewati batas (kena biaya) · ${revisionLimitSummary.atLimit} tepat di batas`}
+            </div>
+          </div>
+        </div>
+        <span className="text-xs font-bold text-blue-600 dark:text-blue-400 shrink-0 inline-flex items-center gap-1">
+          <span>Lihat</span>
+          <ChevronRight className="w-3.5 h-3.5" />
+        </span>
+      </button>
 
       {/* 3. Bagian "Perlu Perhatian" (Action Queue tepat di bawah KPI) */}
       <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">

@@ -13,7 +13,15 @@ import {
   EyeOff,
   X,
 } from 'lucide-react';
-import { ActivityEntry, BookJob, BookLog, KeuanganSubTab, PaketType } from '../types';
+import {
+  ActivityEntry,
+  BookJob,
+  BookLog,
+  InvoiceRecord,
+  KeuanganSubTab,
+  PaketType,
+  RevisionSettings,
+} from '../types';
 import {
   computePaketSummary,
   computeMonthlyIncome,
@@ -27,11 +35,20 @@ import {
   DEFAULT_PACKAGE_RATES,
   PackageRates,
 } from '../utils/userStorage';
-import { InvoiceTab } from './InvoiceTab';
-import { RiwayatInvoiceTab } from './RiwayatInvoiceTab';
+import { InvoiceTab, PublishInvoicePayload } from './InvoiceTab';
+import {
+  AssignLegacyInvoiceNoPayload,
+  MarkInvoiceSentPayload,
+  RiwayatInvoiceTab,
+  UpdateInvoiceGroupPayload,
+  VoidInvoicePayload,
+} from './RiwayatInvoiceTab';
 
 interface KeuanganTabProps {
   books: BookJob[];
+  invoices?: InvoiceRecord[];
+  nextInvoiceNumber?: number | null;
+  legacyInvoiceTglKirim?: Record<string, string>;
   onSelectBook: (book: BookJob) => void;
   selectedInvoiceBookId?: number | null;
   activeSubTab?: KeuanganSubTab;
@@ -41,12 +58,18 @@ interface KeuanganTabProps {
   onUpdateBooksBatch?: (
     items: Array<{ book: BookJob; updates: Partial<BookJob> }>
   ) => Promise<boolean>;
+  onPublishInvoice?: (payload: PublishInvoicePayload) => Promise<boolean>;
+  onUpdateInvoiceGroup?: (payload: UpdateInvoiceGroupPayload) => Promise<boolean>;
+  onMarkInvoiceSent?: (payload: MarkInvoiceSentPayload) => Promise<boolean>;
+  onVoidInvoice?: (payload: VoidInvoicePayload) => Promise<boolean>;
+  onAssignLegacyInvoiceNo?: (payload: AssignLegacyInvoiceNoPayload) => Promise<boolean>;
   currentUid?: string;
   hideNominals?: boolean;
   onToggleHideNominals?: () => void;
   activity?: ActivityEntry[];
   logs?: BookLog[];
   statusSelesai?: string;
+  revisionSettings?: RevisionSettings;
 }
 
 interface KeuanganRingkasanProps {
@@ -1025,6 +1048,9 @@ const KeuanganRingkasanView: React.FC<KeuanganRingkasanProps> = ({
 
 export const KeuanganTab: React.FC<KeuanganTabProps> = ({
   books,
+  invoices = [],
+  nextInvoiceNumber = null,
+  legacyInvoiceTglKirim = {},
   onSelectBook,
   selectedInvoiceBookId,
   activeSubTab = 'ringkasan',
@@ -1032,12 +1058,18 @@ export const KeuanganTab: React.FC<KeuanganTabProps> = ({
   onSelectInvoiceBookId,
   onUpdateBook,
   onUpdateBooksBatch,
+  onPublishInvoice,
+  onUpdateInvoiceGroup,
+  onMarkInvoiceSent,
+  onVoidInvoice,
+  onAssignLegacyInvoiceNo,
   currentUid,
   hideNominals: hideNominalsProp,
   onToggleHideNominals,
   activity,
   logs,
   statusSelesai,
+  revisionSettings,
 }) => {
   const [internalSubTab, setInternalSubTab] = useState<KeuanganSubTab>(activeSubTab);
   const [internalInvoiceBookId, setInternalInvoiceBookId] = useState<number | null>(
@@ -1192,23 +1224,33 @@ export const KeuanganTab: React.FC<KeuanganTabProps> = ({
       {internalSubTab === 'invoice' && (
         <InvoiceTab
           books={books}
+          invoices={invoices}
+          nextInvoiceNumber={nextInvoiceNumber}
           selectedBookId={internalInvoiceBookId}
           selectedBookTrigger={selectedBookTrigger}
           onConsumeSelectedBookTrigger={() => setSelectedBookTrigger(null)}
           currentUid={currentUid}
+          onPublishInvoice={onPublishInvoice}
           onUpdateBooksBatch={onUpdateBooksBatch}
+          onGoToRiwayat={() => handleSubTabChange('riwayat')}
           activity={activity}
           logs={logs}
           statusSelesai={statusSelesai}
+          revisionSettings={revisionSettings}
         />
       )}
 
       {internalSubTab === 'riwayat' && (
         <RiwayatInvoiceTab
           books={books}
+          invoices={invoices}
+          legacyInvoiceTglKirim={legacyInvoiceTglKirim}
           onSelectBook={onSelectBook}
           onGoToInvoiceTab={handleGoToInvoiceForBook}
-          onUpdateBooksBatch={onUpdateBooksBatch}
+          onUpdateInvoiceGroup={onUpdateInvoiceGroup}
+          onMarkInvoiceSent={onMarkInvoiceSent}
+          onVoidInvoice={onVoidInvoice}
+          onAssignLegacyInvoiceNo={onAssignLegacyInvoiceNo}
           hideNominals={hideNominals}
           activity={activity}
           logs={logs}

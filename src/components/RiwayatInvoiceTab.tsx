@@ -9,10 +9,24 @@ import {
   ChevronDown,
   ChevronUp,
   ChevronRight,
+  Pencil,
+  Send,
+  Ban,
+  FilePlus2,
+  X,
+  CheckSquare,
+  Square,
+  AlertTriangle,
 } from 'lucide-react';
-import { ActivityEntry, BookJob, BookLog } from '../types';
+import {
+  ActivityEntry,
+  BookJob,
+  BookLog,
+  InvoiceRecord,
+} from '../types';
 import { getAvailableMonths, MonthOption } from '../utils/analytics';
 import { formatRupiah, formatDateIndo, getMonthNameIndo } from '../utils/formatters';
+import { getTodayIsoDate } from '../utils/bookHelpers';
 import {
   CompletionDateResolveOptions,
   InvoiceGroup,
@@ -23,12 +37,49 @@ import {
   groupMatchesSearchFilter,
   isBookCompletedStatus,
   resolveBookCompletionDate,
+  resolveSavedInvoiceNumber,
 } from '../utils/invoiceHistoryHelpers';
+import {
+  InvoicePrintableSheet,
+  PrintableInvoiceRow,
+} from './InvoicePrintableSheet';
+
+export interface UpdateInvoiceGroupPayload {
+  group: InvoiceGroup;
+  noInvoice: string | null;
+  tglInvoice: string | null;
+  statusBayar: 'Belum Dibayar' | 'Lunas';
+  tglDibayar: string | null;
+}
+
+export interface MarkInvoiceSentPayload {
+  group: InvoiceGroup;
+  tglKirim: string;
+}
+
+export interface VoidInvoicePayload {
+  group: InvoiceGroup;
+  voidReason: string;
+}
+
+export interface AssignLegacyInvoiceNoPayload {
+  books: BookJob[];
+  noInvoice: string;
+  tglInvoice: string;
+  tglDibayar: string | null;
+  mergeTargetRecordId?: string | null;
+}
 
 interface RiwayatInvoiceTabProps {
   books: BookJob[];
+  invoices?: InvoiceRecord[];
+  legacyInvoiceTglKirim?: Record<string, string>;
   onSelectBook?: (book: BookJob) => void;
   onGoToInvoiceTab?: (bookId: number) => void;
+  onUpdateInvoiceGroup?: (payload: UpdateInvoiceGroupPayload) => Promise<boolean>;
+  onMarkInvoiceSent?: (payload: MarkInvoiceSentPayload) => Promise<boolean>;
+  onVoidInvoice?: (payload: VoidInvoicePayload) => Promise<boolean>;
+  onAssignLegacyInvoiceNo?: (payload: AssignLegacyInvoiceNoPayload) => Promise<boolean>;
   hideNominals?: boolean;
   activity?: ActivityEntry[];
   logs?: BookLog[];
@@ -44,9 +95,28 @@ const FILTER_OPTIONS: readonly RiwayatStatusFilter[] = [
   'Lunas',
 ] as const;
 
+function addDaysIso(baseIso: string, days: number): string {
+  try {
+    const parts = baseIso.split('-').map((n) => parseInt(n, 10));
+    if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+      const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
+      return dt.toISOString().split('T')[0];
+    }
+    return getTodayIsoDate();
+  } catch {
+    return getTodayIsoDate();
+  }
+}
+
 export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
   books,
+  invoices = [],
+  legacyInvoiceTglKirim = {},
   onSelectBook,
+  onUpdateInvoiceGroup,
+  onMarkInvoiceSent,
+  onVoidInvoice,
+  onAssignLegacyInvoiceNo,
   hideNominals = true,
   activity,
   logs,
@@ -55,15 +125,49 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<RiwayatStatusFilter>('Semua');
   const [searchQuery, setSearchQuery] = useState('');
+  const [showVoided, setShowVoided] = useState(false);
   const [copied, setCopied] = useState(false);
   const [isMissingDateExpanded, setIsMissingDateExpanded] = useState(false);
+
+  // Modal states
+  const [reprintGroup, setReprintGroup] = useState<InvoiceGroup | null>(null);
+
+  const [editGroup, setEditGroup] = useState<InvoiceGroup | null>(null);
+  const [editNoInvoice, setEditNoInvoice] = useState('');
+  const [editTglInvoice, setEditTglInvoice] = useState('');
+  const [editStatusBayar, setEditStatusBayar] = useState<'Belum Dibayar' | 'Lunas'>('Belum Dibayar');
+  const [editTglDibayar, setEditTglDibayar] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  const [sendGroup, setSendGroup] = useState<InvoiceGroup | null>(null);
+  const [sendDate, setSendDate] = useState(() => getTodayIsoDate());
+  const [isSavingSend, setIsSavingSend] = useState(false);
+
+  const [voidGroup, setVoidGroup] = useState<InvoiceGroup | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [voidError, setVoidError] = useState<string | null>(null);
+  const [isSavingVoid, setIsSavingVoid] = useState(false);
+
+  const [isLegacyModalOpen, setIsLegacyModalOpen] = useState(false);
+  const [legacySelectedBookKeys, setLegacySelectedBookKeys] = useState<string[]>([]);
+  const [legacyNoInvoice, setLegacyNoInvoice] = useState('');
+  const [legacyTglInvoice, setLegacyTglInvoice] = useState(() => getTodayIsoDate());
+  const [legacyTglDibayar, setLegacyTglDibayar] = useState('');
+  const [legacyMergeConfirm, setLegacyMergeConfirm] = useState<{
+    existingNo: string;
+    recordId: string | null;
+    countLabel: string;
+  } | null>(null);
+  const [legacyError, setLegacyError] = useState<string | null>(null);
+  const [isSavingLegacy, setIsSavingLegacy] = useState(false);
 
   const completionDateOptions = useMemo<CompletionDateResolveOptions>(
     () => ({ activity, logs, statusSelesai }),
     [activity, logs, statusSelesai]
   );
 
-  // Hanya buku berstatus "Selesai" / "Finish" yang tampil di riwayat invoice
+  // Buku selesai untuk pengingat tanpa tanggal selesai
   const finishedBooks = useMemo(() => {
     return books.filter((b) => isBookCompletedStatus(b.statusProgres, statusSelesai));
   }, [books, statusSelesai]);
@@ -74,13 +178,21 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
     );
   }, [finishedBooks, completionDateOptions]);
 
+  // Pengelompokan utama: terima seluruh books agar buku pasca-final yang sudah masuk invoice tetap tampil di Belum Dibayar / Lunas
+  const sections = useMemo(() => {
+    return buildInvoiceHistorySections(books, {
+      ...completionDateOptions,
+      invoices,
+      legacyInvoiceTglKirim,
+    });
+  }, [books, completionDateOptions, invoices, legacyInvoiceTglKirim]);
+
   const monthOptions = useMemo(() => {
-    const base = getAvailableMonths(finishedBooks);
+    const base = getAvailableMonths(books);
     const monthMap = new Map<string, MonthOption>(base.map((m) => [m.key, m]));
-    finishedBooks.forEach((b) => {
-      const compDate = resolveBookCompletionDate(b, completionDateOptions);
-      if (compDate && /^\d{4}-\d{2}/.test(compDate)) {
-        const key = compDate.substring(0, 7);
+    const inspectIso = (iso: string | null | undefined) => {
+      if (iso && /^\d{4}-\d{2}/.test(iso)) {
+        const key = iso.substring(0, 7);
         if (!monthMap.has(key)) {
           const year = parseInt(key.substring(0, 4), 10);
           const month = parseInt(key.substring(5, 7), 10);
@@ -94,16 +206,27 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
           }
         }
       }
+    };
+    finishedBooks.forEach((b) => inspectIso(resolveBookCompletionDate(b, completionDateOptions)));
+    invoices.forEach((inv) => {
+      inspectIso(inv.tglInvoice);
+      inspectIso(inv.tglKirim);
     });
     return Array.from(monthMap.values()).sort((a, b) => a.key.localeCompare(b.key));
-  }, [finishedBooks, completionDateOptions]);
+  }, [books, finishedBooks, invoices, completionDateOptions]);
 
-  // Pengelompokan utama berdasarkan nomor invoice yang sudah tersimpan di data
-  const sections = useMemo(() => {
-    return buildInvoiceHistorySections(finishedBooks, completionDateOptions);
-  }, [finishedBooks, completionDateOptions]);
+  // Buku Belum Dibayar / Lunas yang belum punya nomor invoice (untuk modal Isi Nomor Invoice Lama)
+  const unnumberedBilledBooks = useMemo(() => {
+    return books
+      .filter(
+        (b) =>
+          (b.statusBayar === 'Belum Dibayar' || b.statusBayar === 'Lunas') &&
+          !resolveSavedInvoiceNumber(b)
+      )
+      .sort((a, b) => a.no - b.no);
+  }, [books]);
 
-  // Terapkan filter periode bulan & pencarian (tanpa statusFilter, agar semua 5 kartu ringkasan tetap akurat)
+  // Terapkan filter periode bulan & pencarian
   const periodAndSearchFiltered = useMemo(() => {
     const belumDitagih = sections.belumDitagih.filter(
       (b) =>
@@ -120,11 +243,15 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
         groupMatchesMonthFilter(g, selectedMonth, completionDateOptions) &&
         groupMatchesSearchFilter(g, searchQuery)
     );
-    return { belumDitagih, belumDibayar, lunas };
+    const batal = sections.batal.filter(
+      (g) =>
+        groupMatchesMonthFilter(g, selectedMonth, completionDateOptions) &&
+        groupMatchesSearchFilter(g, searchQuery)
+    );
+    return { belumDitagih, belumDibayar, lunas, batal };
   }, [sections, selectedMonth, searchQuery, completionDateOptions]);
 
-  // Hitungan untuk 5 kartu ringkasan berurutan:
-  // 1. Buku Selesai, 2. Total Nilai Jasa, 3. Belum Ditagih, 4. Belum Dibayar, 5. Lunas
+  // Hitungan 5 kartu ringkasan (invoice Batal selalu dikecualikan dari total aktif)
   const summaryStats = useMemo(() => {
     const belumDitagihCount = periodAndSearchFiltered.belumDitagih.length;
     const belumDitagihNominal = periodAndSearchFiltered.belumDitagih.reduce(
@@ -134,7 +261,7 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
 
     const belumDibayarInvoiceCount = periodAndSearchFiltered.belumDibayar.length;
     const belumDibayarBookCount = periodAndSearchFiltered.belumDibayar.reduce(
-      (sum, g) => sum + g.books.length,
+      (sum, g) => sum + g.rows.length,
       0
     );
     const belumDibayarNominal = periodAndSearchFiltered.belumDibayar.reduce(
@@ -144,7 +271,7 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
 
     const lunasInvoiceCount = periodAndSearchFiltered.lunas.length;
     const lunasBookCount = periodAndSearchFiltered.lunas.reduce(
-      (sum, g) => sum + g.books.length,
+      (sum, g) => sum + g.rows.length,
       0
     );
     const lunasNominal = periodAndSearchFiltered.lunas.reduce(
@@ -186,7 +313,7 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
     );
   };
 
-  const handlePrint = () => {
+  const triggerWindowPrint = () => {
     const isDarkActive = document.documentElement.classList.contains('dark');
     if (isDarkActive) {
       document.documentElement.classList.remove('dark');
@@ -206,12 +333,27 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
     const showLunas = statusFilter === 'Semua' || statusFilter === 'Lunas';
 
     const formatInvoiceGroupWA = (group: InvoiceGroup, idx: number): string[] => {
+      const paidInfo =
+        group.status === 'Lunas' && group.tglDibayar
+          ? ` (Bayar: ${formatDateIndo(group.tglDibayar)})`
+          : '';
+      const sentInfo = group.tglKirim ? ` | Kirim: ${formatDateIndo(group.tglKirim)}` : '';
+      const voidInfo =
+        group.status === 'Batal' && group.voidReason ? ` | Batal: ${group.voidReason}` : '';
       const lines = [
-        `${idx + 1}. *${group.invoiceNo}* | Tgl Inv: ${formatDateIndo(group.tglInvoice)} | *${formatRupiah(group.totalTagihan)}* [${group.status}]${group.status === 'Lunas' && group.tglDibayar ? ` (Bayar: ${formatDateIndo(group.tglDibayar)})` : ''}`,
+        `${idx + 1}. *${group.invoiceNo}* | Tgl Inv: ${formatDateIndo(group.tglInvoice)} | *${formatRupiah(group.totalTagihan)}* [${group.status}]${paidInfo}${sentInfo}${voidInfo}`,
       ];
-      group.books.forEach((b) => {
+      group.rows.forEach((row) => {
+        const revLabel =
+          row.biayaRevisi > 0
+            ? ` — Biaya revisi tambahan: +${formatRupiah(row.biayaRevisi)}`
+            : '';
+        const extraLabel =
+          row.extraFeesTotal > 0
+            ? ` — Tambahan biaya: +${formatRupiah(row.extraFeesTotal)}`
+            : '';
         lines.push(
-          `   - ${b.judul} (${b.penulis}, ${b.halamanFinal || b.halamanAwal} hlm.)`
+          `   - ${row.judul} (${row.penulis}, ${row.halaman} hlm.)${revLabel}${extraLabel}`
         );
       });
       return lines;
@@ -225,8 +367,8 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
       `• Buku Selesai: *${summaryStats.bukuSelesaiCount} buku*`,
       `• Total Nilai Jasa: *${formatRupiah(summaryStats.totalNilaiJasa)}*`,
       `• Belum Ditagih: *${formatRupiah(summaryStats.belumDitagihNominal)}* (${summaryStats.belumDitagihCount} buku)`,
-      `• Belum Dibayar: *${formatRupiah(summaryStats.belumDibayarNominal)}* (${summaryStats.belumDibayarInvoiceCount} invoice / ${summaryStats.belumDibayarBookCount} buku)`,
-      `• Lunas: *${formatRupiah(summaryStats.lunasNominal)}* (${summaryStats.lunasInvoiceCount} invoice / ${summaryStats.lunasBookCount} buku)`,
+      `• Belum Dibayar: *${formatRupiah(summaryStats.belumDibayarNominal)}* (${summaryStats.belumDibayarInvoiceCount} invoice / ${summaryStats.belumDibayarBookCount} item)`,
+      `• Lunas: *${formatRupiah(summaryStats.lunasNominal)}* (${summaryStats.lunasInvoiceCount} invoice / ${summaryStats.lunasBookCount} item)`,
     ];
 
     if (showBelumDitagih) {
@@ -267,21 +409,338 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
       }
     }
 
+    if (showVoided && periodAndSearchFiltered.batal.length > 0) {
+      textLines.push(`────────────────────────`);
+      textLines.push(`🚫 *BATAL (${periodAndSearchFiltered.batal.length})*`);
+      periodAndSearchFiltered.batal.forEach((g, idx) => {
+        textLines.push(...formatInvoiceGroupWA(g, idx));
+      });
+    }
+
     navigator.clipboard.writeText(textLines.join('\n'));
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
   };
+
+  // ==================== MODAL OPENERS & HANDLERS ====================
+
+  const openLegacyModal = (preselectedBook?: BookJob) => {
+    if (preselectedBook) {
+      const k = preselectedBook.id || `no:${preselectedBook.no}`;
+      setLegacySelectedBookKeys([k]);
+      setLegacyTglInvoice(preselectedBook.tglInvoice || getTodayIsoDate());
+      setLegacyTglDibayar(preselectedBook.tglDibayar || '');
+    } else {
+      setLegacySelectedBookKeys([]);
+      setLegacyTglInvoice(getTodayIsoDate());
+      setLegacyTglDibayar('');
+    }
+    setLegacyNoInvoice('');
+    setLegacyMergeConfirm(null);
+    setLegacyError(null);
+    setIsLegacyModalOpen(true);
+  };
+
+  const handleToggleLegacyBook = (key: string) => {
+    setLegacySelectedBookKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const handleSubmitLegacyModal = async (e: React.FormEvent, confirmMerge = false) => {
+    e.preventDefault();
+    if (!onAssignLegacyInvoiceNo || isSavingLegacy) return;
+
+    const cleanNo = legacyNoInvoice.trim();
+    if (!cleanNo) {
+      setLegacyError('Nomor invoice wajib diisi.');
+      return;
+    }
+    if (!legacyTglInvoice.trim()) {
+      setLegacyError('Tanggal invoice wajib diisi.');
+      return;
+    }
+
+    const selectedBooks = unnumberedBilledBooks.filter((b) =>
+      legacySelectedBookKeys.includes(b.id || `no:${b.no}`)
+    );
+    if (selectedBooks.length === 0) {
+      setLegacyError('Pilih minimal 1 buku yang akan diberi nomor invoice.');
+      return;
+    }
+
+    const normNo = cleanNo.toLowerCase();
+    const voidedMatch = invoices.find(
+      (inv) => inv.status === 'Batal' && inv.noInvoice.trim().toLowerCase() === normNo
+    );
+    if (voidedMatch) {
+      setLegacyError(
+        `Nomor invoice "${voidedMatch.noInvoice}" berstatus Batal dan tidak dapat dipakai lagi.`
+      );
+      return;
+    }
+
+    const existingActiveGroup = [...sections.belumDibayar, ...sections.lunas].find(
+      (g) => g.hasSavedInvoiceNo && g.invoiceNo.trim().toLowerCase() === normNo
+    );
+
+    if (existingActiveGroup && !confirmMerge) {
+      setLegacyError(null);
+      setLegacyMergeConfirm({
+        existingNo: existingActiveGroup.invoiceNo,
+        recordId: existingActiveGroup.invoiceRecord?.id || null,
+        countLabel: `${existingActiveGroup.rows.length} item (${formatRupiah(existingActiveGroup.totalTagihan)})`,
+      });
+      return;
+    }
+
+    setLegacyError(null);
+    setIsSavingLegacy(true);
+    const ok = await onAssignLegacyInvoiceNo({
+      books: selectedBooks,
+      noInvoice: cleanNo,
+      tglInvoice: legacyTglInvoice.trim(),
+      tglDibayar: legacyTglDibayar.trim() || null,
+      mergeTargetRecordId: existingActiveGroup?.invoiceRecord?.id || null,
+    });
+    setIsSavingLegacy(false);
+    if (ok) {
+      setIsLegacyModalOpen(false);
+      setLegacyMergeConfirm(null);
+    }
+  };
+
+  const openEditModal = (group: InvoiceGroup) => {
+    setEditGroup(group);
+    setEditNoInvoice(group.hasSavedInvoiceNo ? group.invoiceNo : '');
+    setEditTglInvoice(group.tglInvoice || getTodayIsoDate());
+    setEditStatusBayar(group.status === 'Lunas' ? 'Lunas' : 'Belum Dibayar');
+    setEditTglDibayar(group.tglDibayar || '');
+    setEditError(null);
+  };
+
+  const handleSubmitEditModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editGroup || !onUpdateInvoiceGroup || isSavingEdit) return;
+
+    const cleanNo = editNoInvoice.trim();
+    if (cleanNo) {
+      const normNo = cleanNo.toLowerCase();
+      const conflictInvoice = invoices.find(
+        (inv) =>
+          inv.id !== editGroup.invoiceRecord?.id &&
+          inv.noInvoice.trim().toLowerCase() === normNo
+      );
+      if (conflictInvoice) {
+        setEditError(
+          `Nomor invoice "${conflictInvoice.noInvoice}" sudah dipakai invoice lain (${conflictInvoice.status}).`
+        );
+        return;
+      }
+
+      const groupBookIds = new Set(
+        editGroup.books.map((b) => b.id || `no:${b.no}`)
+      );
+      const conflictBook = books.find((b) => {
+        const key = b.id || `no:${b.no}`;
+        if (groupBookIds.has(key)) return false;
+        const bInv = resolveSavedInvoiceNumber(b);
+        return bInv && bInv.trim().toLowerCase() === normNo;
+      });
+      if (conflictBook) {
+        setEditError(
+          `Nomor invoice "${cleanNo}" sudah dipakai oleh buku #${conflictBook.no} (${conflictBook.judul}).`
+        );
+        return;
+      }
+    }
+
+    setEditError(null);
+    setIsSavingEdit(true);
+    const ok = await onUpdateInvoiceGroup({
+      group: editGroup,
+      noInvoice: cleanNo || null,
+      tglInvoice: editTglInvoice.trim() || null,
+      statusBayar: editStatusBayar,
+      tglDibayar:
+        editStatusBayar === 'Lunas'
+          ? editTglDibayar.trim() || getTodayIsoDate()
+          : editTglDibayar.trim() || null,
+    });
+    setIsSavingEdit(false);
+    if (ok) {
+      setEditGroup(null);
+    }
+  };
+
+  const openSendModal = (group: InvoiceGroup) => {
+    setSendGroup(group);
+    setSendDate(group.tglKirim || getTodayIsoDate());
+  };
+
+  const handleSubmitSendModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sendGroup || !onMarkInvoiceSent || isSavingSend) return;
+    setIsSavingSend(true);
+    const ok = await onMarkInvoiceSent({
+      group: sendGroup,
+      tglKirim: sendDate || getTodayIsoDate(),
+    });
+    setIsSavingSend(false);
+    if (ok) {
+      setSendGroup(null);
+    }
+  };
+
+  const openVoidModal = (group: InvoiceGroup) => {
+    setVoidGroup(group);
+    setVoidReason('');
+    setVoidError(null);
+  };
+
+  const handleSubmitVoidModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!voidGroup || !onVoidInvoice || isSavingVoid) return;
+    const cleanReason = voidReason.trim();
+    if (!cleanReason) {
+      setVoidError('Alasan pembatalan wajib diisi.');
+      return;
+    }
+    setVoidError(null);
+    setIsSavingVoid(true);
+    const ok = await onVoidInvoice({
+      group: voidGroup,
+      voidReason: cleanReason,
+    });
+    setIsSavingVoid(false);
+    if (ok) {
+      setVoidGroup(null);
+    }
+  };
+
+  const buildReprintSheetProps = (group: InvoiceGroup) => {
+    const rec = group.invoiceRecord;
+    if (rec) {
+      const rows: PrintableInvoiceRow[] = rec.items.map((item, idx) => {
+        const matchedBook = books.find(
+          (b) => (item.bookId && b.id === item.bookId) || b.no === item.bookNo
+        );
+        const revFee = item.biayaRevisiSnapshot || 0;
+        const paidCount = item.revisiBerbayarSnapshot || 0;
+        const tarif = item.tarifRevisiSnapshot || 0;
+        return {
+          rowKey: `rep-rec-${item.bookId || item.bookNo}-${idx}`,
+          task: rec.defaultTask || 'Layout',
+          tglSelesai: matchedBook
+            ? resolveBookCompletionDate(matchedBook, completionDateOptions)
+            : null,
+          judul: item.judul,
+          penulis: item.penulis,
+          paket: item.paket,
+          halaman: item.halaman,
+          nilaiJasa: item.nilaiJasa,
+          isTagihanTambahan: item.itemType === 'tagihan_tambahan',
+          keteranganTambahan: item.keteranganTambahan || null,
+          revisionLine:
+            revFee > 0
+              ? {
+                  fee: revFee,
+                  paidCount,
+                  description:
+                    tarif > 0
+                      ? `${paidCount} revisi melebihi batas gratis × ${formatRupiah(tarif)}`
+                      : `${paidCount} revisi berbayar`,
+                }
+              : null,
+          extraLines: (item.extraFees || []).map((ef) => ({
+            id: ef.id,
+            keterangan: ef.keterangan,
+            nominal: ef.nominal,
+          })),
+        };
+      });
+
+      return {
+        noInvoice: rec.noInvoice,
+        tglInvoice: rec.tglInvoice,
+        dueDate: rec.dueDate,
+        dueDateDays: rec.dueDateDays,
+        clientName: rec.clientName,
+        clientAddress: rec.clientAddress || '',
+        statusLabel:
+          group.status === 'Batal'
+            ? 'Dibatalkan'
+            : group.status === 'Lunas'
+            ? 'Lunas'
+            : 'Menunggu Pembayaran',
+        statusTone: (group.status === 'Batal'
+          ? 'slate'
+          : group.status === 'Lunas'
+          ? 'emerald'
+          : 'amber') as 'amber' | 'emerald' | 'slate',
+        isDraft: false,
+        rows,
+        totalTagihan: rec.totalTagihan,
+      };
+    }
+
+    const baseDate = group.tglInvoice || getTodayIsoDate();
+    const rows: PrintableInvoiceRow[] = group.rows.map((r) => ({
+      rowKey: r.rowKey,
+      task: 'Layout',
+      tglSelesai: r.book
+        ? resolveBookCompletionDate(r.book, completionDateOptions)
+        : null,
+      judul: r.isTagihanTambahan && r.book ? r.book.judul : r.judul,
+      penulis: r.penulis,
+      paket: r.paket,
+      halaman: r.halaman,
+      nilaiJasa: r.nilaiJasa,
+      isTagihanTambahan: r.isTagihanTambahan,
+      keteranganTambahan: r.keteranganTambahan || null,
+      revisionLine:
+        r.biayaRevisi > 0
+          ? {
+              fee: r.biayaRevisi,
+              paidCount: r.revisiBerbayarCount,
+              description: `${r.revisiBerbayarCount} revisi berbayar`,
+            }
+          : null,
+    }));
+
+    return {
+      noInvoice: group.invoiceNo,
+      tglInvoice: baseDate,
+      dueDate: addDaysIso(baseDate, 14),
+      dueDateDays: 14,
+      clientName: 'Penerbit Akademia Pustaka',
+      clientAddress: '',
+      statusLabel: group.status === 'Lunas' ? 'Lunas' : 'Menunggu Pembayaran',
+      statusTone: (group.status === 'Lunas' ? 'emerald' : 'amber') as
+        | 'amber'
+        | 'emerald'
+        | 'slate',
+      isDraft: false,
+      rows,
+      totalTagihan: group.totalTagihan,
+    };
+  };
+
+  // ==================== SECTION RENDERER ====================
 
   const renderInvoiceSection = (
     title: string,
     groups: InvoiceGroup[],
     sectionTotalNominal: number,
     emptyText: string,
-    accent: 'amber' | 'emerald'
+    accent: 'amber' | 'emerald' | 'slate'
   ) => {
+    const isVoidSection = accent === 'slate';
     const statusBadgeClass =
       accent === 'emerald'
         ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+        : accent === 'slate'
+        ? 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
         : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
 
     return (
@@ -301,18 +760,18 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
           </div>
         ) : (
           <>
-            {/* Tabel Desktop & Cetak A4 (tanpa scroll horizontal, sel digabung per invoice) */}
+            {/* Tabel Desktop & Cetak A4 (sel digabung per invoice) */}
             <div className="hidden lg:block print:block">
               <table className="w-full text-left text-xs border-collapse border border-slate-200 dark:border-slate-700">
                 <thead>
                   <tr className="bg-slate-100 dark:bg-slate-800/90 text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                    <th className="py-2.5 px-2.5 text-center border border-slate-200 dark:border-slate-700 w-10">
+                    <th className="py-2.5 px-2 text-center border border-slate-200 dark:border-slate-700 w-9">
                       No
                     </th>
                     <th className="py-2.5 px-2.5 border border-slate-200 dark:border-slate-700 whitespace-nowrap">
                       Nomor Invoice
                     </th>
-                    <th className="py-2.5 px-2.5 text-center border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                    <th className="py-2.5 px-2 text-center border border-slate-200 dark:border-slate-700 whitespace-nowrap">
                       Tanggal Invoice
                     </th>
                     <th className="py-2.5 px-2.5 border border-slate-200 dark:border-slate-700">
@@ -321,100 +780,227 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                     <th className="py-2.5 px-2.5 border border-slate-200 dark:border-slate-700">
                       Penulis
                     </th>
-                    <th className="py-2.5 px-2 text-center border border-slate-200 dark:border-slate-700 whitespace-nowrap w-14">
+                    <th className="py-2.5 px-2 text-center border border-slate-200 dark:border-slate-700 whitespace-nowrap w-12">
                       Hlm
                     </th>
                     <th className="py-2.5 px-2.5 text-right border border-slate-200 dark:border-slate-700 whitespace-nowrap">
                       Jumlah Tagihan
                     </th>
-                    <th className="py-2.5 px-2.5 text-center border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                    <th className="py-2.5 px-2 text-center border border-slate-200 dark:border-slate-700 whitespace-nowrap">
                       Status
                     </th>
-                    <th className="py-2.5 px-2.5 text-center border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                    <th className="py-2.5 px-2 text-center border border-slate-200 dark:border-slate-700 whitespace-nowrap">
                       Tgl Bayar
+                    </th>
+                    <th className="py-2.5 px-2 text-center border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                      Tgl Kirim
+                    </th>
+                    <th className="no-print print:hidden py-2.5 px-2 text-center border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                      Aksi
                     </th>
                   </tr>
                 </thead>
                 {groups.map((group, groupIdx) => {
-                  const rowCount = group.books.length;
-                  const groupBg =
-                    groupIdx % 2 === 1
-                      ? 'bg-slate-50/70 dark:bg-slate-800/30'
-                      : 'bg-white dark:bg-slate-900';
+                  const rowCount = Math.max(1, group.rows.length);
+                  const groupBg = isVoidSection
+                    ? 'bg-slate-100/80 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400'
+                    : groupIdx % 2 === 1
+                    ? 'bg-slate-50/70 dark:bg-slate-800/30'
+                    : 'bg-white dark:bg-slate-900';
+                  const singleUnnumberedBook =
+                    !group.hasSavedInvoiceNo && group.books.length === 1 ? group.books[0] : undefined;
 
                   return (
                     <tbody key={group.groupKey} className="print-avoid-break">
-                      {group.books.map((book, bookIdx) => {
-                        const hlm = book.halamanFinal || book.halamanAwal || 0;
-                        return (
-                          <tr
-                            key={`${group.groupKey}-${book.id || book.no}-${bookIdx}`}
-                            className={`${groupBg} align-top print-avoid-break`}
-                          >
-                            {bookIdx === 0 && (
-                              <>
-                                <td
-                                  rowSpan={rowCount}
-                                  className="py-2.5 px-2.5 text-center font-bold text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 align-top"
-                                >
-                                  {groupIdx + 1}
-                                </td>
-                                <td
-                                  rowSpan={rowCount}
-                                  className="py-2.5 px-2.5 font-mono text-[11px] font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap border border-slate-200 dark:border-slate-700 align-top"
+                      {group.rows.map((row, rowIdx) => (
+                        <tr
+                          key={row.rowKey}
+                          className={`${groupBg} align-top print-avoid-break`}
+                        >
+                          {rowIdx === 0 && (
+                            <>
+                              <td
+                                rowSpan={rowCount}
+                                className="py-2.5 px-2 text-center font-bold text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 align-top"
+                              >
+                                {groupIdx + 1}
+                              </td>
+                              <td
+                                rowSpan={rowCount}
+                                className="py-2.5 px-2.5 font-mono text-[11px] font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap border border-slate-200 dark:border-slate-700 align-top"
+                              >
+                                <span
+                                  className={
+                                    isVoidSection
+                                      ? 'line-through text-slate-400 dark:text-slate-500'
+                                      : ''
+                                  }
                                 >
                                   {group.invoiceNo}
-                                </td>
-                                <td
-                                  rowSpan={rowCount}
-                                  className="py-2.5 px-2.5 text-center text-slate-600 dark:text-slate-300 whitespace-nowrap border border-slate-200 dark:border-slate-700 align-top"
-                                >
-                                  {formatDateIndo(group.tglInvoice)}
-                                </td>
-                              </>
+                                </span>
+                                {!group.hasSavedInvoiceNo &&
+                                  !isVoidSection &&
+                                  onAssignLegacyInvoiceNo &&
+                                  singleUnnumberedBook && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openLegacyModal(singleUnnumberedBook)}
+                                      className="no-print print:hidden mt-1 block px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-sans font-bold hover:bg-blue-100 transition-colors"
+                                    >
+                                      Isi nomor
+                                    </button>
+                                  )}
+                              </td>
+                              <td
+                                rowSpan={rowCount}
+                                className="py-2.5 px-2 text-center text-slate-600 dark:text-slate-300 whitespace-nowrap border border-slate-200 dark:border-slate-700 align-top"
+                              >
+                                {formatDateIndo(group.tglInvoice)}
+                              </td>
+                            </>
+                          )}
+
+                          <td className="py-2.5 px-2.5 font-semibold text-slate-900 dark:text-slate-100 whitespace-normal break-words border border-slate-200 dark:border-slate-700">
+                            <div className={isVoidSection ? 'text-slate-500 dark:text-slate-400' : ''}>
+                              {row.judul}
+                            </div>
+                            {row.biayaRevisi > 0 && (
+                              <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-[10px] font-semibold border border-rose-200/80 dark:border-rose-800/60 print:bg-transparent print:border-slate-300 print:text-slate-700">
+                                <span>
+                                  Biaya revisi tambahan ({row.revisiBerbayarCount}x): +
+                                  {renderNominal(row.biayaRevisi)}
+                                </span>
+                              </div>
                             )}
+                            {row.extraFeesTotal > 0 && (
+                              <div className="mt-1 ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 text-[10px] font-semibold border border-amber-200/80 dark:border-amber-800/60 print:bg-transparent print:border-slate-300 print:text-slate-700">
+                                <span>Tambahan biaya: +{renderNominal(row.extraFeesTotal)}</span>
+                              </div>
+                            )}
+                            {rowIdx === 0 && isVoidSection && group.voidReason && (
+                              <div className="mt-1 text-[10px] font-medium text-slate-500 dark:text-slate-400 italic">
+                                Alasan batal: {group.voidReason}
+                              </div>
+                            )}
+                          </td>
 
-                            <td className="py-2.5 px-2.5 font-semibold text-slate-900 dark:text-slate-100 whitespace-normal break-words border border-slate-200 dark:border-slate-700">
-                              {book.judul}
-                            </td>
+                          <td className="py-2.5 px-2.5 text-slate-600 dark:text-slate-300 whitespace-normal break-words border border-slate-200 dark:border-slate-700">
+                            {row.penulis}
+                          </td>
 
-                            <td className="py-2.5 px-2.5 text-slate-600 dark:text-slate-300 whitespace-normal break-words border border-slate-200 dark:border-slate-700">
-                              {book.penulis}
-                            </td>
+                          <td className="py-2.5 px-2 text-center text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap border border-slate-200 dark:border-slate-700">
+                            {row.halaman}
+                          </td>
 
-                            <td className="py-2.5 px-2 text-center text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap border border-slate-200 dark:border-slate-700">
-                              {hlm}
-                            </td>
-
-                            {bookIdx === 0 && (
-                              <>
-                                <td
-                                  rowSpan={rowCount}
-                                  className="py-2.5 px-2.5 text-right font-extrabold text-slate-900 dark:text-white tabular-nums whitespace-nowrap border border-slate-200 dark:border-slate-700 align-top"
+                          {rowIdx === 0 && (
+                            <>
+                              <td
+                                rowSpan={rowCount}
+                                className={`py-2.5 px-2.5 text-right font-extrabold tabular-nums whitespace-nowrap border border-slate-200 dark:border-slate-700 align-top ${
+                                  isVoidSection
+                                    ? 'line-through text-slate-400 dark:text-slate-500'
+                                    : 'text-slate-900 dark:text-white'
+                                }`}
+                              >
+                                {renderNominal(group.totalTagihan)}
+                              </td>
+                              <td
+                                rowSpan={rowCount}
+                                className="py-2.5 px-2 text-center whitespace-nowrap border border-slate-200 dark:border-slate-700 align-top"
+                              >
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${statusBadgeClass}`}
                                 >
-                                  {renderNominal(group.totalTagihan)}
-                                </td>
-                                <td
-                                  rowSpan={rowCount}
-                                  className="py-2.5 px-2.5 text-center whitespace-nowrap border border-slate-200 dark:border-slate-700 align-top"
-                                >
-                                  <span
-                                    className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${statusBadgeClass}`}
-                                  >
-                                    {group.status}
+                                  {group.status}
+                                </span>
+                              </td>
+                              <td
+                                rowSpan={rowCount}
+                                className="py-2.5 px-2 text-center text-slate-600 dark:text-slate-300 whitespace-nowrap border border-slate-200 dark:border-slate-700 align-top"
+                              >
+                                {formatDateIndo(group.tglDibayar)}
+                              </td>
+                              <td
+                                rowSpan={rowCount}
+                                className="py-2.5 px-2 text-center text-slate-600 dark:text-slate-300 whitespace-nowrap border border-slate-200 dark:border-slate-700 align-top"
+                              >
+                                {group.tglKirim && !isVoidSection && onMarkInvoiceSent ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => openSendModal(group)}
+                                      title="Klik untuk ubah tanggal kirim"
+                                      className="no-print print:hidden text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                                    >
+                                      {formatDateIndo(group.tglKirim)}
+                                    </button>
+                                    <span className="hidden print:inline">
+                                      {formatDateIndo(group.tglKirim)}
+                                    </span>
+                                  </>
+                                ) : (
+                                  formatDateIndo(group.tglKirim)
+                                )}
+                              </td>
+                              <td
+                                rowSpan={rowCount}
+                                className="no-print print:hidden py-2 px-2 border border-slate-200 dark:border-slate-700 align-top"
+                              >
+                                {!isVoidSection ? (
+                                  <div className="flex flex-wrap items-center justify-center gap-1 min-w-[120px]">
+                                    <button
+                                      type="button"
+                                      onClick={() => setReprintGroup(group)}
+                                      title="Cetak ulang invoice resmi"
+                                      className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300 text-slate-700 dark:text-slate-200 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
+                                    >
+                                      <Printer className="w-3 h-3" />
+                                      <span>Cetak Ulang</span>
+                                    </button>
+                                    {onUpdateInvoiceGroup && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditModal(group)}
+                                        title="Edit nomor, tanggal, atau status bayar invoice"
+                                        aria-label={`Edit invoice ${group.invoiceNo}`}
+                                        className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                    {!group.tglKirim && onMarkInvoiceSent && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openSendModal(group)}
+                                        title="Tandai invoice sudah dikirim ke klien"
+                                        className="px-2 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-700 dark:text-blue-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
+                                      >
+                                        <Send className="w-3 h-3" />
+                                        <span>Tandai Terkirim</span>
+                                      </button>
+                                    )}
+                                    {group.status === 'Belum Dibayar' && onVoidInvoice && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openVoidModal(group)}
+                                        title="Batalkan invoice ini"
+                                        className="px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
+                                      >
+                                        <Ban className="w-3 h-3" />
+                                        <span>Batalkan</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-[10px] text-slate-400 italic block text-center">
+                                    Dibatalkan
                                   </span>
-                                </td>
-                                <td
-                                  rowSpan={rowCount}
-                                  className="py-2.5 px-2.5 text-center text-slate-600 dark:text-slate-300 whitespace-nowrap border border-slate-200 dark:border-slate-700 align-top"
-                                >
-                                  {formatDateIndo(group.tglDibayar)}
-                                </td>
-                              </>
-                            )}
-                          </tr>
-                        );
-                      })}
+                                )}
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      ))}
                     </tbody>
                   );
                 })}
@@ -423,65 +1009,159 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
 
             {/* Kartu Bersusun HP & Tablet (tanpa scroll horizontal) */}
             <div className="lg:hidden print:hidden space-y-3">
-              {groups.map((group, groupIdx) => (
-                <div
-                  key={`card-${group.groupKey}`}
-                  className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/80 p-3.5 space-y-2.5"
-                >
-                  <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] font-bold text-slate-400 tabular-nums">
-                          #{groupIdx + 1}
-                        </span>
-                        <span className="font-mono text-xs font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
-                          {group.invoiceNo}
-                        </span>
+              {groups.map((group, groupIdx) => {
+                const singleUnnumberedBook =
+                  !group.hasSavedInvoiceNo && group.books.length === 1 ? group.books[0] : undefined;
+
+                return (
+                  <div
+                    key={`card-${group.groupKey}`}
+                    className={`rounded-2xl border p-3.5 space-y-2.5 ${
+                      isVoidSection
+                        ? 'border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/50 text-slate-500'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/80'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                            #{groupIdx + 1}
+                          </span>
+                          <span
+                            className={`font-mono text-xs font-extrabold whitespace-nowrap ${
+                              isVoidSection
+                                ? 'line-through text-slate-400'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
+                            {group.invoiceNo}
+                          </span>
+                          {!group.hasSavedInvoiceNo &&
+                            !isVoidSection &&
+                            onAssignLegacyInvoiceNo &&
+                            singleUnnumberedBook && (
+                              <button
+                                type="button"
+                                onClick={() => openLegacyModal(singleUnnumberedBook)}
+                                className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold"
+                              >
+                                Isi nomor
+                              </button>
+                            )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>Tgl Invoice: {formatDateIndo(group.tglInvoice)}</span>
+                          {group.tglDibayar && (
+                            <span>Tgl Bayar: {formatDateIndo(group.tglDibayar)}</span>
+                          )}
+                          <span>Tgl Kirim: {formatDateIndo(group.tglKirim)}</span>
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>Tgl Invoice: {formatDateIndo(group.tglInvoice)}</span>
-                        {group.tglDibayar && (
-                          <span>Tgl Bayar: {formatDateIndo(group.tglDibayar)}</span>
-                        )}
-                      </div>
+
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${statusBadgeClass}`}
+                      >
+                        {group.status}
+                      </span>
                     </div>
 
-                    <span
-                      className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${statusBadgeClass}`}
-                    >
-                      {group.status}
-                    </span>
-                  </div>
-
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {group.books.map((book, bIdx) => (
-                      <div
-                        key={`card-book-${group.groupKey}-${book.id || book.no}-${bIdx}`}
-                        className="py-2 first:pt-0 last:pb-0 space-y-0.5"
-                      >
-                        <div className="text-xs font-bold text-slate-900 dark:text-slate-100 whitespace-normal break-words">
-                          {book.judul}
-                        </div>
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                          <span className="whitespace-normal break-words">{book.penulis}</span>
-                          <span className="font-semibold text-slate-700 dark:text-slate-300 tabular-nums shrink-0">
-                            {book.halamanFinal || book.halamanAwal || 0} hlm.
-                          </span>
-                        </div>
+                    {isVoidSection && group.voidReason && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 italic">
+                        Alasan batal: {group.voidReason}
                       </div>
-                    ))}
-                  </div>
+                    )}
 
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      Jumlah Tagihan ({group.books.length} buku)
-                    </span>
-                    <span className="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums">
-                      {renderNominal(group.totalTagihan)}
-                    </span>
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {group.rows.map((row) => (
+                        <div
+                          key={`card-row-${row.rowKey}`}
+                          className="py-2 first:pt-0 last:pb-0 space-y-0.5"
+                        >
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100 whitespace-normal break-words">
+                            {row.judul}
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="whitespace-normal break-words">{row.penulis}</span>
+                            <span className="font-semibold text-slate-700 dark:text-slate-300 tabular-nums shrink-0">
+                              {row.halaman} hlm.
+                            </span>
+                          </div>
+                          {row.biayaRevisi > 0 && (
+                            <div className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                              Biaya revisi tambahan ({row.revisiBerbayarCount}x): +
+                              {renderNominal(row.biayaRevisi)}
+                            </div>
+                          )}
+                          {row.extraFeesTotal > 0 && (
+                            <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              Tambahan biaya: +{renderNominal(row.extraFeesTotal)}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Jumlah Tagihan ({group.rows.length} item)
+                      </span>
+                      <span
+                        className={`text-sm font-extrabold tabular-nums ${
+                          isVoidSection
+                            ? 'line-through text-slate-400'
+                            : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        {renderNominal(group.totalTagihan)}
+                      </span>
+                    </div>
+
+                    {!isVoidSection && (
+                      <div className="no-print pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setReprintGroup(group)}
+                          className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Cetak Ulang</span>
+                        </button>
+                        {onUpdateInvoiceGroup && (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(group)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        {onMarkInvoiceSent && (
+                          <button
+                            type="button"
+                            onClick={() => openSendModal(group)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 text-[11px] font-bold inline-flex items-center gap-1"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>{group.tglKirim ? 'Ubah Tgl Kirim' : 'Tandai Terkirim'}</span>
+                          </button>
+                        )}
+                        {group.status === 'Belum Dibayar' && onVoidInvoice && (
+                          <button
+                            type="button"
+                            onClick={() => openVoidModal(group)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold inline-flex items-center gap-1"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            <span>Batalkan</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </>
         )}
@@ -498,19 +1178,33 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
   return (
     <div className="space-y-6">
       {/* 1. Header Filter, Pencarian, & 5 Kartu Ringkasan (Disembunyikan saat cetak) */}
-      <div className="no-print bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+      <div className="no-print print:hidden bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
           <div>
             <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Receipt className="w-5 h-5 text-blue-600 dark:text-blue-400" />
               <span>Data Riwayat Invoice Buku Selesai</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Dikelompokkan berdasarkan nomor invoice tersimpan dan buku selesai yang belum ditagih.
+              Dikelompokkan berdasarkan invoice resmi terbit, nomor invoice tersimpan, dan buku selesai belum ditagih.
             </p>
           </div>
 
-          <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+          <div className="flex flex-wrap items-center gap-2 self-end lg:self-auto shrink-0">
+            {onAssignLegacyInvoiceNo && (
+              <button
+                type="button"
+                onClick={() => openLegacyModal()}
+                className="min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors flex items-center gap-1.5"
+              >
+                <FilePlus2 className="w-3.5 h-3.5" />
+                <span>
+                  Isi Nomor Invoice Lama
+                  {unnumberedBilledBooks.length > 0 ? ` (${unnumberedBilledBooks.length})` : ''}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleCopyWhatsApp}
@@ -531,7 +1225,7 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
 
             <button
               type="button"
-              onClick={handlePrint}
+              onClick={triggerWindowPrint}
               className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all flex items-center gap-2 shadow-sm"
             >
               <Printer className="w-4 h-4" />
@@ -540,9 +1234,8 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
           </div>
         </div>
 
-        {/* Kontrol Cari, Periode Bulan, dan Filter Status */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-          {/* Kolom Cari */}
+        {/* Kontrol Cari, Periode Bulan, Filter Status, & Tampilkan Batal */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
           <div className="relative lg:col-span-4">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -554,7 +1247,6 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
             />
           </div>
 
-          {/* Filter Periode Bulan */}
           <div className="lg:col-span-3">
             <select
               aria-label="Filter periode bulan"
@@ -571,7 +1263,6 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
             </select>
           </div>
 
-          {/* Tombol Filter Berurutan: Semua, Belum Ditagih, Belum Dibayar, Lunas */}
           <div className="lg:col-span-5 grid grid-cols-2 sm:grid-cols-4 gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
             {FILTER_OPTIONS.map((st) => (
               <button
@@ -590,8 +1281,25 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
           </div>
         </div>
 
-        {/* 5 Kartu Ringkasan Berurutan:
-            Buku Selesai | Total Nilai Jasa | Belum Ditagih | Belum Dibayar | Lunas */}
+        {/* Toggle Tampilkan batal */}
+        <div className="flex items-center justify-end">
+          <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-600 dark:text-slate-300 select-none">
+            <input
+              type="checkbox"
+              checked={showVoided}
+              onChange={(e) => setShowVoided(e.target.checked)}
+              className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span>
+              Tampilkan batal
+              {periodAndSearchFiltered.batal.length > 0
+                ? ` (${periodAndSearchFiltered.batal.length})`
+                : ''}
+            </span>
+          </label>
+        </div>
+
+        {/* 5 Kartu Ringkasan Berurutan */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-1">
           <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200/70 dark:border-slate-800">
             <span className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider block">
@@ -628,7 +1336,7 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
               {renderNominal(summaryStats.belumDibayarNominal)}
             </span>
             <span className="text-[10px] text-amber-700/80 dark:text-amber-300/70 block mt-0.5">
-              {summaryStats.belumDibayarBookCount} buku
+              {summaryStats.belumDibayarBookCount} item
             </span>
           </div>
 
@@ -640,13 +1348,13 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
               {renderNominal(summaryStats.lunasNominal)}
             </span>
             <span className="text-[10px] text-emerald-700/80 dark:text-emerald-300/70 block mt-0.5">
-              {summaryStats.lunasBookCount} buku
+              {summaryStats.lunasBookCount} item
             </span>
           </div>
         </div>
       </div>
 
-      {/* Peringatan buku selesai yang belum punya tanggal selesai (sembunyi jika N = 0) */}
+      {/* Peringatan buku selesai yang belum punya tanggal selesai */}
       {booksWithoutCompletionDate.length > 0 && (
         <div className="no-print print:hidden rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/25 overflow-hidden">
           <button
@@ -696,16 +1404,19 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
         </div>
       )}
 
-      {/* 2. Konten Tabel Riwayat Bersih (Tanpa header Schnell, blok periode, catatan, maupun tanda tangan) */}
-      <div className="printable-report bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-3xl p-4 sm:p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-8 print:shadow-none print:border-none print:rounded-none print:p-0 print:bg-white print:text-slate-900">
-        {/* Judul ringkas khusus saat cetak A4 */}
+      {/* 2. Konten Tabel Riwayat (disembunyikan saat modal Cetak Ulang aktif agar window.print() mencetak 1 invoice saja) */}
+      <div
+        className={`${
+          reprintGroup ? 'no-print print:hidden' : 'printable-report'
+        } bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-3xl p-4 sm:p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-8 print:shadow-none print:border-none print:rounded-none print:p-0 print:bg-white print:text-slate-900`}
+      >
         <div className="hidden print:block pb-2 border-b border-slate-300">
           <h1 className="text-base font-extrabold text-slate-900">
             Data Riwayat Invoice Buku Selesai — {monthLabel}
           </h1>
         </div>
 
-        {/* Bagian 1: Belum Ditagih (daftar sederhana, urut tgl selesai terlama ke terbaru) */}
+        {/* Bagian 1: Belum Ditagih */}
         {showBelumDitagihSection && (
           <section className="space-y-3">
             <div className="print-avoid-break-after flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700">
@@ -723,7 +1434,6 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
               </div>
             ) : (
               <>
-                {/* Tabel Desktop & Cetak */}
                 <div className="hidden lg:block print:block">
                   <table className="w-full text-left text-xs border-collapse border border-slate-200 dark:border-slate-700">
                     <thead>
@@ -778,7 +1488,6 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                   </table>
                 </div>
 
-                {/* Daftar Kartu HP & Tablet */}
                 <div className="lg:hidden print:hidden space-y-2.5">
                   {periodAndSearchFiltered.belumDitagih.map((book, idx) => (
                     <div
@@ -810,7 +1519,7 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
           </section>
         )}
 
-        {/* Bagian 2: Belum Dibayar (per invoice, terbaru ke terlama) */}
+        {/* Bagian 2: Belum Dibayar */}
         {showBelumDibayarSection &&
           renderInvoiceSection(
             'Belum Dibayar',
@@ -820,7 +1529,7 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
             'amber'
           )}
 
-        {/* Bagian 3: Lunas (per invoice, terbaru ke terlama) */}
+        {/* Bagian 3: Lunas */}
         {showLunasSection &&
           renderInvoiceSection(
             'Lunas',
@@ -829,7 +1538,559 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
             'Tidak ada invoice berstatus lunas pada periode ini.',
             'emerald'
           )}
+
+        {/* Bagian 4 (Opsional): Batal */}
+        {showVoided &&
+          renderInvoiceSection(
+            'Batal',
+            periodAndSearchFiltered.batal,
+            periodAndSearchFiltered.batal.reduce((s, g) => s + g.totalTagihan, 0),
+            'Tidak ada invoice yang dibatalkan pada periode ini.',
+            'slate'
+          )}
       </div>
+
+      {/* ==================== MODAL 1: CETAK ULANG INVOICE RESMI (TANPA WATERMARK) ==================== */}
+      {reprintGroup && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs overflow-y-auto p-3 sm:p-6 print:static print:inset-auto print:bg-white print:p-0"
+          onClick={() => setReprintGroup(null)}
+        >
+          <div
+            className="mx-auto max-w-4xl space-y-3 print:max-w-none print:space-y-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="no-print print:hidden bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:px-5 border border-slate-200 dark:border-slate-800 shadow-lg flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider block">
+                  Cetak Ulang Invoice Resmi
+                </span>
+                <span className="text-sm font-extrabold text-slate-900 dark:text-white font-mono truncate block">
+                  {reprintGroup.invoiceNo}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={triggerWindowPrint}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Cetak / Simpan PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReprintGroup(null)}
+                  className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1"
+                >
+                  <X className="w-4 h-4" />
+                  <span>Tutup</span>
+                </button>
+              </div>
+            </div>
+
+            <InvoicePrintableSheet {...buildReprintSheetProps(reprintGroup)} />
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL 2: ISI NOMOR INVOICE LAMA ==================== */}
+      {isLegacyModalOpen && (
+        <div
+          className="no-print print:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/50 backdrop-blur-xs"
+          onClick={() => !isSavingLegacy && setIsLegacyModalOpen(false)}
+        >
+          <form
+            onSubmit={(e) => void handleSubmitLegacyModal(e, false)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-lg bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4 max-h-[88dvh] overflow-y-auto pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]"
+          >
+            <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div className="min-w-0">
+                <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider block">
+                  Lengkapi Nomor Invoice Lama
+                </span>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white mt-0.5">
+                  Isi Nomor &amp; Tanggal Invoice Buku Lama
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingLegacy}
+                onClick={() => setIsLegacyModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+                aria-label="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {legacyError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                {legacyError}
+              </div>
+            )}
+
+            {legacyMergeConfirm && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 space-y-2.5">
+                <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-extrabold">Gabungkan ke invoice yang sudah ada?</div>
+                    <p className="mt-0.5 text-[11px] leading-relaxed">
+                      Nomor invoice <strong className="font-mono">{legacyMergeConfirm.existingNo}</strong> sudah tercatat ({legacyMergeConfirm.countLabel}). Buku yang dipilih akan digabungkan ke kelompok invoice tersebut tanpa mengubah nilai jasa atau status bayarnya.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={isSavingLegacy}
+                    onClick={() => setLegacyMergeConfirm(null)}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+                  >
+                    Ubah Nomor
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingLegacy}
+                    onClick={(e) => void handleSubmitLegacyModal(e, true)}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
+                  >
+                    {isSavingLegacy ? 'Menyimpan...' : 'Ya, Gabungkan'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-1">
+                <label
+                  htmlFor="legacy-no-invoice"
+                  className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1"
+                >
+                  Nomor Invoice <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="legacy-no-invoice"
+                  type="text"
+                  required
+                  value={legacyNoInvoice}
+                  onChange={(e) => {
+                    setLegacyNoInvoice(e.target.value);
+                    setLegacyMergeConfirm(null);
+                  }}
+                  placeholder="Mis. INV-004/2026"
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="legacy-tgl-invoice"
+                  className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1"
+                >
+                  Tanggal Invoice <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="legacy-tgl-invoice"
+                  type="date"
+                  required
+                  value={legacyTglInvoice}
+                  onChange={(e) => setLegacyTglInvoice(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="legacy-tgl-bayar"
+                  className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1"
+                >
+                  Tgl Bayar (opsional)
+                </label>
+                <input
+                  id="legacy-tgl-bayar"
+                  type="date"
+                  value={legacyTglDibayar}
+                  onChange={(e) => setLegacyTglDibayar(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Pilih Buku Tanpa Nomor Invoice ({unnumberedBilledBooks.length})
+                </span>
+                {unnumberedBilledBooks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allKeys = unnumberedBilledBooks.map((b) => b.id || `no:${b.no}`);
+                      setLegacySelectedBookKeys((prev) =>
+                        prev.length === allKeys.length ? [] : allKeys
+                      );
+                    }}
+                    className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    {legacySelectedBookKeys.length === unnumberedBilledBooks.length
+                      ? 'Kosongkan Semua'
+                      : 'Pilih Semua'}
+                  </button>
+                )}
+              </div>
+
+              {unnumberedBilledBooks.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-400 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200 dark:border-slate-700">
+                  Semua buku Belum Dibayar dan Lunas sudah memiliki nomor invoice.
+                </div>
+              ) : (
+                <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
+                  {unnumberedBilledBooks.map((b) => {
+                    const key = b.id || `no:${b.no}`;
+                    const checked = legacySelectedBookKeys.includes(key);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => handleToggleLegacyBook(key)}
+                        className={`w-full px-3 py-2.5 text-left flex items-center justify-between gap-2.5 transition-colors ${
+                          checked
+                            ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                            : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {checked ? (
+                            <CheckSquare className="w-4 h-4 text-blue-600 shrink-0" />
+                          ) : (
+                            <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              #{b.no} {b.judul}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {b.penulis} · {b.statusBayar}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="text-xs font-bold text-slate-800 dark:text-slate-200 tabular-nums shrink-0">
+                          {renderNominal(b.nilaiJasa)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isSavingLegacy}
+                onClick={() => setIsLegacyModalOpen(false)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingLegacy || legacySelectedBookKeys.length === 0}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold"
+              >
+                {isSavingLegacy ? 'Menyimpan...' : 'Simpan Nomor Invoice'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL 3: EDIT INVOICE ==================== */}
+      {editGroup && (
+        <div
+          className="no-print print:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/50 backdrop-blur-xs"
+          onClick={() => !isSavingEdit && setEditGroup(null)}
+        >
+          <form
+            onSubmit={handleSubmitEditModal}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]"
+          >
+            <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div className="min-w-0">
+                <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider block">
+                  Edit Data Invoice
+                </span>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white font-mono truncate mt-0.5">
+                  {editGroup.invoiceNo} ({editGroup.rows.length} item)
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={() => setEditGroup(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+                aria-label="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {editError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                {editError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="edit-inv-no"
+                  className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1"
+                >
+                  Nomor Invoice
+                </label>
+                <input
+                  id="edit-inv-no"
+                  type="text"
+                  value={editNoInvoice}
+                  onChange={(e) => setEditNoInvoice(e.target.value)}
+                  placeholder="Kosongkan jika belum ada"
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="edit-inv-tgl"
+                  className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1"
+                >
+                  Tanggal Invoice
+                </label>
+                <input
+                  id="edit-inv-tgl"
+                  type="date"
+                  value={editTglInvoice}
+                  onChange={(e) => setEditTglInvoice(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="edit-inv-status"
+                  className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1"
+                >
+                  Status Pembayaran
+                </label>
+                <select
+                  id="edit-inv-status"
+                  value={editStatusBayar}
+                  onChange={(e) => {
+                    const next = e.target.value as 'Belum Dibayar' | 'Lunas';
+                    setEditStatusBayar(next);
+                    if (next === 'Lunas' && !editTglDibayar) {
+                      setEditTglDibayar(getTodayIsoDate());
+                    }
+                  }}
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white"
+                >
+                  <option value="Belum Dibayar">Belum Dibayar</option>
+                  <option value="Lunas">Lunas</option>
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="edit-inv-bayar"
+                  className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1"
+                >
+                  Tanggal Bayar
+                </label>
+                <input
+                  id="edit-inv-bayar"
+                  type="date"
+                  value={editTglDibayar}
+                  onChange={(e) => setEditTglDibayar(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={() => setEditGroup(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingEdit}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold"
+              >
+                {isSavingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL 4: TANDAI TERKIRIM ==================== */}
+      {sendGroup && (
+        <div
+          className="no-print print:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/50 backdrop-blur-xs"
+          onClick={() => !isSavingSend && setSendGroup(null)}
+        >
+          <form
+            onSubmit={handleSubmitSendModal}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-sm bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider block">
+                  Tandai Terkirim ke Klien
+                </span>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white font-mono truncate mt-0.5">
+                  {sendGroup.invoiceNo}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingSend}
+                onClick={() => setSendGroup(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+                aria-label="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label
+                htmlFor="send-inv-date"
+                className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5"
+              >
+                Tanggal Kirim Invoice
+              </label>
+              <input
+                id="send-inv-date"
+                type="date"
+                required
+                value={sendDate}
+                onChange={(e) => setSendDate(e.target.value)}
+                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isSavingSend}
+                onClick={() => setSendGroup(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingSend}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{isSavingSend ? 'Menyimpan...' : 'Simpan Tgl Kirim'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL 5: BATALKAN INVOICE ==================== */}
+      {voidGroup && (
+        <div
+          className="no-print print:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/50 backdrop-blur-xs"
+          onClick={() => !isSavingVoid && setVoidGroup(null)}
+        >
+          <form
+            onSubmit={handleSubmitVoidModal}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]"
+          >
+            <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div className="min-w-0">
+                <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider block">
+                  Batalkan Invoice
+                </span>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white font-mono truncate mt-0.5">
+                  {voidGroup.invoiceNo} · {formatRupiah(voidGroup.totalTagihan)}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingVoid}
+                onClick={() => setVoidGroup(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+                aria-label="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {voidError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                {voidError}
+              </div>
+            )}
+
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Invoice akan ditandai <strong>Batal</strong> dan semua buku/item di dalamnya otomatis kembali ke status <strong>Belum Ditagih</strong> sehingga bisa dimasukkan ke invoice baru.
+            </p>
+
+            <div>
+              <label
+                htmlFor="void-reason-input"
+                className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5"
+              >
+                Alasan Pembatalan <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                id="void-reason-input"
+                required
+                rows={2}
+                value={voidReason}
+                onChange={(e) => setVoidReason(e.target.value)}
+                placeholder="Mis. Salah pilih buku / nominal tagihan direvisi..."
+                className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isSavingVoid}
+                onClick={() => setVoidGroup(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+              >
+                Tutup
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingVoid || !voidReason.trim()}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                <span>{isSavingVoid ? 'Membatalkan...' : 'Batalkan Invoice'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

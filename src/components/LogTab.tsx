@@ -14,7 +14,7 @@ import {
   History,
   ArrowUpDown,
 } from 'lucide-react';
-import { BookJob, BookLog, LogJenisType, LogStatusType } from '../types';
+import { BookJob, BookLog, LogJenisType, LogStatusType, RevisionSettings } from '../types';
 import {
   LOG_DARI_SUGGESTIONS,
   LOG_JENIS_OPTIONS,
@@ -22,13 +22,22 @@ import {
   getLogJenisBadgeConfig,
 } from '../config/logConstants';
 import { formatLogDateShort } from '../utils/formatters';
+import {
+  DEFAULT_REVISION_SETTINGS,
+  RevisionExceedWarning,
+  getLogsForBook,
+  getRevisionExceedWarningForCreate,
+  getRevisionExceedWarningForEdit,
+} from '../utils/revisionHelpers';
 import { LogFormModal } from './LogFormModal';
+import { RevisionLimitConfirmModal } from './RevisionLimitConfirmModal';
 
 type LogStatusFilterTab = 'Baru' | 'Semua' | 'Selesai';
 
 interface LogTabProps {
   books: BookJob[];
   logs: BookLog[];
+  revisionSettings?: RevisionSettings;
   onOpenBookCatatan: (book: BookJob) => void;
   onCreateLog: (data: {
     bookId: string;
@@ -55,6 +64,7 @@ function getHashLogTab(): LogStatusFilterTab {
 export const LogTab: React.FC<LogTabProps> = ({
   books,
   logs,
+  revisionSettings = DEFAULT_REVISION_SETTINGS,
   onOpenBookCatatan,
   onCreateLog,
   onUpdateLog,
@@ -84,6 +94,19 @@ export const LogTab: React.FC<LogTabProps> = ({
     isOpen: boolean;
     editingLog: BookLog | null;
   }>({ isOpen: false, editingLog: null });
+  const [revisionConfirmState, setRevisionConfirmState] = useState<{
+    warning: RevisionExceedWarning;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
+
+  const requestRevisionExceedConfirm = (
+    warning: RevisionExceedWarning | null
+  ): Promise<boolean> => {
+    if (!warning) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      setRevisionConfirmState({ warning, resolve });
+    });
+  };
 
   const filterBtnRef = useRef<HTMLDivElement>(null);
 
@@ -816,6 +839,35 @@ export const LogTab: React.FC<LogTabProps> = ({
         books={books}
         editingLog={formModalState.editingLog}
         onSubmit={async (data) => {
+          const targetBook = books.find(
+            (b) => (b.id && b.id === data.bookId) || b.no === data.bookNo
+          );
+          if (targetBook) {
+            const targetLogs = getLogsForBook(targetBook, logs);
+            const warning =
+              data.id && formModalState.editingLog
+                ? getRevisionExceedWarningForEdit(
+                    targetBook,
+                    targetLogs,
+                    formModalState.editingLog,
+                    {
+                      bookId: data.bookId,
+                      bookNo: data.bookNo,
+                      jenis: data.jenis,
+                      dari: data.dari,
+                    },
+                    revisionSettings
+                  )
+                : getRevisionExceedWarningForCreate(
+                    targetBook,
+                    targetLogs,
+                    { jenis: data.jenis, dari: data.dari },
+                    revisionSettings
+                  );
+            const confirmed = await requestRevisionExceedConfirm(warning);
+            if (!confirmed) return false;
+          }
+
           if (data.id && formModalState.editingLog) {
             await onUpdateLog(formModalState.editingLog, {
               bookId: data.bookId,
@@ -837,6 +889,22 @@ export const LogTab: React.FC<LogTabProps> = ({
               status: data.status,
             });
           }
+          return true;
+        }}
+      />
+
+      {/* Dialog Konfirmasi Batas Revisi Gratis Terlampaui */}
+      <RevisionLimitConfirmModal
+        warning={revisionConfirmState?.warning || null}
+        onCancel={() => {
+          const current = revisionConfirmState;
+          setRevisionConfirmState(null);
+          current?.resolve(false);
+        }}
+        onConfirm={() => {
+          const current = revisionConfirmState;
+          setRevisionConfirmState(null);
+          current?.resolve(true);
         }}
       />
     </div>

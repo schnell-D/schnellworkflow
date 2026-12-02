@@ -53,6 +53,18 @@
           "type": "object",
           "description": "Metadata impor batch terakhir untuk fitur batalkan impor"
         },
+        "revisionSettings": {
+          "type": "object",
+          "description": "Batas revisi gratis dan biaya revisi tambahan per paket"
+        },
+        "nextInvoiceNumber": {
+          "type": ["number", "null"],
+          "description": "Nomor urut invoice berikutnya untuk penomoran otomatis INV/SCH/TAHUN/BULAN/NNN"
+        },
+        "legacyInvoiceTglKirim": {
+          "type": "object",
+          "description": "Peta tanggal kirim opsional untuk invoice lama berbasis buku"
+        },
         "updatedAt": {
           "type": "string",
           "maxLength": 64,
@@ -73,15 +85,23 @@
         "statusProgres": { "type": "string" },
         "tglTerima": { "type": ["string", "null"] },
         "tglSelesaiLayout": { "type": ["string", "null"] },
+        "tglSelesai": { "type": ["string", "null"] },
         "updateTerakhir": { "type": ["string", "null"] },
         "halamanAwal": { "type": "number" },
         "halamanFinal": { "type": "number" },
         "stuck": { "type": "string" },
         "nilaiJasa": { "type": "number" },
         "statusBayar": { "type": "string" },
+        "noInvoice": { "type": ["string", "null"] },
         "tglInvoice": { "type": ["string", "null"] },
         "tglDibayar": { "type": ["string", "null"] },
         "catatanBelumSelesai": { "type": "string" },
+        "revisiPenyesuaian": { "type": "number" },
+        "revisiBerbayarSnapshot": { "type": ["number", "null"] },
+        "biayaRevisiSnapshot": { "type": ["number", "null"] },
+        "tarifRevisiSnapshot": { "type": ["number", "null"] },
+        "riwayatFinal": { "type": "array" },
+        "tagihanTambahan": { "type": "array" },
         "ukuran": { "type": ["string", "null"] },
         "ukuranBuku": { "type": ["string", "null"] },
         "catatanBuku": { "type": ["string", "null"] },
@@ -98,6 +118,31 @@
         "kelengkapanNaskah": { "type": "array" },
         "createdAt": { "type": "object" },
         "updatedAt": { "type": "object" }
+      }
+    },
+    "InvoiceRecord": {
+      "title": "InvoiceRecord",
+      "description": "Snapshot invoice resmi dalam koleksi users/{userId}/invoices",
+      "type": "object",
+      "properties": {
+        "noInvoice": { "type": "string" },
+        "tglInvoice": { "type": "string" },
+        "dueDateDays": { "type": "number" },
+        "dueDate": { "type": "string" },
+        "clientName": { "type": "string" },
+        "clientAddress": { "type": ["string", "null"] },
+        "defaultTask": { "type": "string" },
+        "items": { "type": "array" },
+        "subtotalJasa": { "type": "number" },
+        "totalBiayaRevisi": { "type": "number" },
+        "totalExtra": { "type": "number" },
+        "totalTagihan": { "type": "number" },
+        "status": { "type": "string" },
+        "tglKirim": { "type": ["string", "null"] },
+        "voidReason": { "type": ["string", "null"] },
+        "voidedAt": { "type": ["string", "null"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
       }
     },
     "BookLog": {
@@ -151,6 +196,10 @@
     "/users/{userId}/books/{bookId}": {
       "schema": { "$ref": "#/entities/Book" },
       "description": "Subkoleksi utama buku pengguna di Cloud Firestore"
+    },
+    "/users/{userId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/InvoiceRecord" },
+      "description": "Subkoleksi catatan invoice resmi terbit/batal di Cloud Firestore"
     },
     "/users/{userId}/logs/{logId}": {
       "schema": { "$ref": "#/entities/BookLog" },

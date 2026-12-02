@@ -1,11 +1,13 @@
 import {
   BookJob,
+  FinalHistoryEntry,
   KategoriType,
   PaketType,
   StatusProgresType,
   StatusBayarType,
   HalamanWarnaType,
   StatusIsbnType,
+  TagihanTambahanItem,
 } from '../types';
 import {
   KATEGORI_BUKU_LIST,
@@ -284,6 +286,9 @@ export function matchStatusProgres(
   if (lower.includes('nunggu isbn') || lower === 'isbn') return { value: 'Nunggu ISBN', isRecognized: true };
   if (lower.includes('acc cetak') || lower === 'nunggu acc') return { value: 'Nunggu ACC Cetak', isRecognized: true };
   if (lower.includes('siap cetak')) return { value: 'Sudah siap cetak', isRecognized: true };
+  if (lower.includes('pasca-final') || lower.includes('pasca final')) {
+    return { value: 'Koreksi Pasca-Final', isRecognized: true };
+  }
   if (lower === 'selesai' || lower === 'done') return { value: 'Selesai', isRecognized: true };
   if (lower === 'saya' || lower === 'di saya') return { value: 'Di Saya', isRecognized: true };
 
@@ -525,7 +530,93 @@ export function computeDerivedBookFields(
     book.noInvoice = String(rawInvNo).trim();
   }
 
+  if (rawObj.revisiPenyesuaian !== undefined && rawObj.revisiPenyesuaian !== null) {
+    const parsedAdj = toFiniteNumber(rawObj.revisiPenyesuaian, NaN);
+    if (Number.isFinite(parsedAdj)) {
+      book.revisiPenyesuaian = Math.trunc(parsedAdj);
+    }
+  }
+  if (rawObj.revisiBerbayarSnapshot !== undefined && rawObj.revisiBerbayarSnapshot !== null) {
+    const parsedCount = toFiniteNumber(rawObj.revisiBerbayarSnapshot, NaN);
+    if (Number.isFinite(parsedCount)) {
+      book.revisiBerbayarSnapshot = Math.max(0, Math.trunc(parsedCount));
+    }
+  }
+  if (rawObj.biayaRevisiSnapshot !== undefined && rawObj.biayaRevisiSnapshot !== null) {
+    const parsedFee = toFiniteNumber(rawObj.biayaRevisiSnapshot, NaN);
+    if (Number.isFinite(parsedFee)) {
+      book.biayaRevisiSnapshot = Math.max(0, Math.round(parsedFee));
+    }
+  }
+  if (rawObj.tarifRevisiSnapshot !== undefined && rawObj.tarifRevisiSnapshot !== null) {
+    const parsedRate = toFiniteNumber(rawObj.tarifRevisiSnapshot, NaN);
+    if (Number.isFinite(parsedRate)) {
+      book.tarifRevisiSnapshot = Math.max(0, Math.round(parsedRate));
+    }
+  }
+
+  if (Array.isArray(rawObj.riwayatFinal)) {
+    const normalizedHistory = normalizeRiwayatFinal(rawObj.riwayatFinal);
+    if (normalizedHistory.length > 0) {
+      book.riwayatFinal = normalizedHistory;
+    }
+  }
+
+  if (Array.isArray(rawObj.tagihanTambahan)) {
+    const normalizedExtraBilling = normalizeTagihanTambahan(rawObj.tagihanTambahan);
+    if (normalizedExtraBilling.length > 0) {
+      book.tagihanTambahan = normalizedExtraBilling;
+    }
+  }
+
   return book;
+}
+
+export function normalizeRiwayatFinal(rawList: unknown): FinalHistoryEntry[] {
+  if (!Array.isArray(rawList)) return [];
+  const result: FinalHistoryEntry[] = [];
+  rawList.forEach((item, idx) => {
+    if (!item || typeof item !== 'object') return;
+    const obj = item as Record<string, unknown>;
+    const finalKeRaw = toFiniteNumber(obj.finalKe, idx + 1);
+    const entry: FinalHistoryEntry = {
+      finalKe: Math.max(1, Math.trunc(finalKeRaw)),
+      tglSelesai: normalizeIsoDate(obj.tglSelesai).value,
+      tglDibukaKembali: normalizeIsoDate(obj.tglDibukaKembali).value,
+      alasan: obj.alasan ? String(obj.alasan).trim() : null,
+      dari: obj.dari ? String(obj.dari).trim() : null,
+    };
+    result.push(entry);
+  });
+  return result.sort((a, b) => a.finalKe - b.finalKe);
+}
+
+export function normalizeTagihanTambahan(rawList: unknown): TagihanTambahanItem[] {
+  if (!Array.isArray(rawList)) return [];
+  const result: TagihanTambahanItem[] = [];
+  rawList.forEach((item, idx) => {
+    if (!item || typeof item !== 'object') return;
+    const obj = item as Record<string, unknown>;
+    const id = String(obj.id || `extra-bill-${idx + 1}`).trim();
+    const nominal = Math.max(0, Math.round(toFiniteNumber(obj.nominal, 0)));
+    const keterangan = String(obj.keterangan || '').trim() || 'Tagihan tambahan';
+    const tanggal = normalizeIsoDate(obj.tanggal).value || getTodayIsoDate();
+    const status = normalizeStatusBayar(obj.status);
+    const noInvoice = obj.noInvoice ? String(obj.noInvoice).trim() : null;
+    const tglInvoice = normalizeIsoDate(obj.tglInvoice).value;
+    const tglDibayar = normalizeIsoDate(obj.tglDibayar).value;
+    result.push({
+      id,
+      nominal,
+      keterangan,
+      tanggal,
+      status,
+      noInvoice,
+      tglInvoice,
+      tglDibayar,
+    });
+  });
+  return result;
 }
 
 /**
@@ -561,6 +652,34 @@ export function serializeBookForFirestore(book: Partial<BookJob>): Record<string
   }
   if (book.noInvoice !== undefined) {
     payload.noInvoice = book.noInvoice ? String(book.noInvoice).trim() : null;
+  }
+  if (book.revisiPenyesuaian !== undefined) {
+    const parsedAdj = toFiniteNumber(book.revisiPenyesuaian, 0);
+    payload.revisiPenyesuaian = Math.trunc(parsedAdj);
+  }
+  if (book.revisiBerbayarSnapshot !== undefined) {
+    payload.revisiBerbayarSnapshot =
+      book.revisiBerbayarSnapshot === null
+        ? null
+        : Math.max(0, Math.trunc(toFiniteNumber(book.revisiBerbayarSnapshot, 0)));
+  }
+  if (book.biayaRevisiSnapshot !== undefined) {
+    payload.biayaRevisiSnapshot =
+      book.biayaRevisiSnapshot === null
+        ? null
+        : Math.max(0, Math.round(toFiniteNumber(book.biayaRevisiSnapshot, 0)));
+  }
+  if (book.tarifRevisiSnapshot !== undefined) {
+    payload.tarifRevisiSnapshot =
+      book.tarifRevisiSnapshot === null
+        ? null
+        : Math.max(0, Math.round(toFiniteNumber(book.tarifRevisiSnapshot, 0)));
+  }
+  if (book.riwayatFinal !== undefined) {
+    payload.riwayatFinal = normalizeRiwayatFinal(book.riwayatFinal);
+  }
+  if (book.tagihanTambahan !== undefined) {
+    payload.tagihanTambahan = normalizeTagihanTambahan(book.tagihanTambahan);
   }
 
   if (book.ukuran !== undefined || book.ukuranBuku !== undefined) {
@@ -660,6 +779,36 @@ export function sanitizeBookUpdatesForFirestore(updates: Partial<BookJob>): Reco
   if ('tglInvoice' in updates) payload.tglInvoice = normalizeIsoDate(updates.tglInvoice).value;
   if ('tglDibayar' in updates) payload.tglDibayar = normalizeIsoDate(updates.tglDibayar).value;
   if ('catatanBelumSelesai' in updates) payload.catatanBelumSelesai = String(updates.catatanBelumSelesai ?? '');
+  if ('revisiPenyesuaian' in updates) {
+    payload.revisiPenyesuaian =
+      updates.revisiPenyesuaian === undefined || updates.revisiPenyesuaian === null
+        ? 0
+        : Math.trunc(toFiniteNumber(updates.revisiPenyesuaian, 0));
+  }
+  if ('revisiBerbayarSnapshot' in updates) {
+    payload.revisiBerbayarSnapshot =
+      updates.revisiBerbayarSnapshot === undefined || updates.revisiBerbayarSnapshot === null
+        ? null
+        : Math.max(0, Math.trunc(toFiniteNumber(updates.revisiBerbayarSnapshot, 0)));
+  }
+  if ('biayaRevisiSnapshot' in updates) {
+    payload.biayaRevisiSnapshot =
+      updates.biayaRevisiSnapshot === undefined || updates.biayaRevisiSnapshot === null
+        ? null
+        : Math.max(0, Math.round(toFiniteNumber(updates.biayaRevisiSnapshot, 0)));
+  }
+  if ('tarifRevisiSnapshot' in updates) {
+    payload.tarifRevisiSnapshot =
+      updates.tarifRevisiSnapshot === undefined || updates.tarifRevisiSnapshot === null
+        ? null
+        : Math.max(0, Math.round(toFiniteNumber(updates.tarifRevisiSnapshot, 0)));
+  }
+  if ('riwayatFinal' in updates) {
+    payload.riwayatFinal = normalizeRiwayatFinal(updates.riwayatFinal);
+  }
+  if ('tagihanTambahan' in updates) {
+    payload.tagihanTambahan = normalizeTagihanTambahan(updates.tagihanTambahan);
+  }
 
   if ('ukuran' in updates || 'ukuranBuku' in updates) {
     const rawUk = 'ukuran' in updates ? updates.ukuran : updates.ukuranBuku;

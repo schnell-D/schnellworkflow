@@ -8,22 +8,35 @@ import {
   TabType,
   BookJob,
   BookLog,
+  FinalHistoryEntry,
+  InvoiceRecord,
+  InvoiceRecordItem,
   LogJenisType,
   LogStatusType,
   ActivityEntry,
   LastImportRecord,
   AuthUser,
   KeuanganSubTab,
+  RevisionSettings,
   StatusProgresType,
+  TagihanTambahanItem,
 } from './types';
-import { Header } from './components/Header';
+import { Header, RevisionAlertItem } from './components/Header';
 import { BottomNav } from './components/BottomNav';
 import { DashboardTab } from './components/DashboardTab';
-import { BukuTab } from './components/BukuTab';
+import { BukuTab, BukuNavigationPreset } from './components/BukuTab';
 import { LogTab } from './components/LogTab';
 import { KeuanganTab } from './components/KeuanganTab';
 import { AkunTab } from './components/AkunTab';
 import { BookDetailPage, DetailTabType } from './components/BookDetailPage';
+import { PublishInvoicePayload } from './components/InvoiceTab';
+import {
+  AssignLegacyInvoiceNoPayload,
+  MarkInvoiceSentPayload,
+  UpdateInvoiceGroupPayload,
+  VoidInvoicePayload,
+} from './components/RiwayatInvoiceTab';
+import { ReopenBookPayload } from './components/ReopenBookModal';
 import { LoginScreen } from './components/LoginScreen';
 import { DataImportModal, ImportMode } from './components/DataImportModal';
 import { LogImportModal } from './components/LogImportModal';
@@ -32,6 +45,8 @@ import { AddBookModal } from './components/AddBookModal';
 import {
   getUserMonthlyTarget,
   setUserMonthlyTarget,
+  getUserRevisionSettings,
+  setUserRevisionSettings,
   getSavedTheme,
   setSavedTheme,
   applyCloudUserData,
@@ -40,9 +55,13 @@ import {
 import {
   fetchUserCloudData,
   subscribeUserCloudData,
+  saveUserCloudData,
   subscribeUserBooks,
   subscribeUserLogs,
   subscribeUserActivity,
+  subscribeUserInvoices,
+  createInvoiceRecord,
+  updateInvoiceRecord,
   addUserBook,
   updateUserBook,
   deleteUserBook,
@@ -65,7 +84,18 @@ import {
   getTodayIsoDate,
 } from './utils/bookHelpers';
 import { countBooksDiSaya } from './config/masterData';
-import { isBookCompletedStatus } from './utils/invoiceHistoryHelpers';
+import {
+  isBookCompletedStatus,
+  resolveBookCompletionDate,
+} from './utils/invoiceHistoryHelpers';
+import { computeDefaultNextInvoiceSeq } from './utils/invoiceNumbering';
+import {
+  buildLogsByBookKeyMap,
+  cloneDefaultRevisionSettings,
+  computeBookRevisionInfo,
+  getBookRevisionMapKey,
+  normalizeRevisionSettings,
+} from './utils/revisionHelpers';
 import {
   downloadTemplateXlsx,
 } from './utils/sheetHelpers';
@@ -118,6 +148,7 @@ export default function App() {
   const [books, setBooks] = useState<BookJob[]>([]);
   const [logs, setLogs] = useState<BookLog[]>([]);
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
   const [customStatuses, setCustomStatuses] = useState<string[]>([]);
   const [lastImport, setLastImport] = useState<LastImportRecord | null>(null);
   const [isRollingBackImport, setIsRollingBackImport] = useState<boolean>(false);
@@ -141,6 +172,7 @@ export default function App() {
     prevUpdateTerakhir: string | null;
     prevTglSelesaiLayout: string | null;
     prevTglSelesai?: string | null;
+    prevRiwayatFinal?: FinalHistoryEntry[];
   }
   const [statusUndoToast, setStatusUndoToast] = useState<StatusUndoToast | null>(null);
   const statusToastTimerRef = useRef<number | null>(null);
@@ -184,8 +216,11 @@ export default function App() {
   // Filter bulan di Dashboard
   const [selectedMonth, setSelectedMonth] = useState<string>('2026-10');
 
-  // Target bulanan per Pengguna
+  // Target bulanan & aturan revisi per Pengguna
   const [monthlyTarget, setMonthlyTarget] = useState<number>(10);
+  const [revisionSettings, setRevisionSettings] = useState<RevisionSettings>(() =>
+    cloneDefaultRevisionSettings()
+  );
 
   // Dark Mode Theme
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -201,6 +236,8 @@ export default function App() {
   const pushedDetailHistoryRef = useRef<boolean>(false);
 
   const [initialStatusFilter, setInitialStatusFilter] = useState<string | null>(null);
+  const [bukuNavigationPreset, setBukuNavigationPreset] =
+    useState<BukuNavigationPreset | null>(null);
   const [selectedInvoiceBookId, setSelectedInvoiceBookId] = useState<number | null>(null);
   // Pengaturan tunggal Tampilkan/Sembunyikan nominal untuk Dashboard & Keuangan (bawaan tersembunyi)
   const [hideNominals, setHideNominals] = useState<boolean>(true);
@@ -261,9 +298,12 @@ export default function App() {
         setBooks([]);
         setLogs([]);
         setActivity([]);
+        setInvoices([]);
         setCustomStatuses([]);
         setLastImport(null);
         setCloudProfileData(null);
+        setRevisionSettings(cloneDefaultRevisionSettings());
+        setBukuNavigationPreset(null);
         migrationDoneUidRef.current = null;
         setError(null);
       }
@@ -337,6 +377,7 @@ export default function App() {
 
     // A. Muat preferensi lokal non-PII yang sudah ada
     setMonthlyTarget(getUserMonthlyTarget(uid, 10));
+    setRevisionSettings(getUserRevisionSettings(uid));
 
     // B. Ambil & langganan data pengaturan akun di users/{uid}
     fetchUserCloudData(uid)
@@ -346,6 +387,9 @@ export default function App() {
         setCloudProfileData(cloudData);
         if (cloudData.monthlyTarget !== undefined) {
           setMonthlyTarget(cloudData.monthlyTarget);
+        }
+        if (cloudData.revisionSettings !== undefined) {
+          setRevisionSettings(normalizeRevisionSettings(cloudData.revisionSettings));
         }
         if (Array.isArray(cloudData.customStatuses)) {
           setCustomStatuses(cloudData.customStatuses);
@@ -364,6 +408,9 @@ export default function App() {
       setCloudProfileData(cloudData);
       if (cloudData.monthlyTarget !== undefined) {
         setMonthlyTarget(cloudData.monthlyTarget);
+      }
+      if (cloudData.revisionSettings !== undefined) {
+        setRevisionSettings(normalizeRevisionSettings(cloudData.revisionSettings));
       }
       if (Array.isArray(cloudData.customStatuses)) {
         setCustomStatuses(cloudData.customStatuses);
@@ -412,12 +459,26 @@ export default function App() {
       setActivity(entries);
     });
 
+    // F. Listener Invoice Resmi (users/{uid}/invoices)
+    const unsubscribeInvoices = subscribeUserInvoices(
+      uid,
+      (loadedInvoices) => {
+        if (!isMounted) return;
+        setInvoices(loadedInvoices);
+      },
+      (errMessage) => {
+        if (!isMounted) return;
+        console.warn('Listener invoice Firestore:', errMessage);
+      }
+    );
+
     return () => {
       isMounted = false;
       unsubscribeProfile();
       unsubscribeBooks();
       unsubscribeLogs();
       unsubscribeActivity();
+      unsubscribeInvoices();
     };
   }, [isAuthReady, currentUser?.uid]);
 
@@ -435,6 +496,7 @@ export default function App() {
   const handleLogin = (user: AuthUser) => {
     setCurrentUser(user);
     setMonthlyTarget(getUserMonthlyTarget(user.uid, 10));
+    setRevisionSettings(getUserRevisionSettings(user.uid));
   };
 
   // Handler Logout
@@ -448,9 +510,12 @@ export default function App() {
     setBooks([]);
     setLogs([]);
     setActivity([]);
+    setInvoices([]);
     setCustomStatuses([]);
     setLastImport(null);
     setCloudProfileData(null);
+    setRevisionSettings(cloneDefaultRevisionSettings());
+    setBukuNavigationPreset(null);
     migrationDoneUidRef.current = null;
     setDetailBookKey(null);
     if (window.location.pathname.startsWith('/buku/')) {
@@ -476,14 +541,12 @@ export default function App() {
     }
   };
 
-  // Handler update buku langsung ke Firestore dengan optimistic update & rollback
-  const handleUpdateBook = async (
+  // Helper: susun pembaruan riwayatFinal & tglSelesai saat buku masuk status Finish/Selesai lagi
+  const enrichCompletedBookUpdates = (
     targetBook: BookJob,
-    updates: Partial<BookJob>
-  ): Promise<boolean> => {
-    if (!currentUser) return false;
-
-    const today = getTodayIsoDate();
+    updates: Partial<BookJob>,
+    today: string
+  ): Partial<BookJob> => {
     const statusChanged =
       updates.statusProgres !== undefined &&
       updates.statusProgres !== targetBook.statusProgres;
@@ -492,14 +555,49 @@ export default function App() {
     if (statusChanged && !finalUpdates.updateTerakhir) {
       finalUpdates.updateTerakhir = today;
     }
-    if (
-      statusChanged &&
-      isBookCompletedStatus(finalUpdates.statusProgres, cloudProfileData?.statusSelesai) &&
-      !targetBook.tglSelesai &&
-      !('tglSelesai' in finalUpdates)
-    ) {
-      finalUpdates.tglSelesai = today;
+
+    const nextStatus = finalUpdates.statusProgres ?? targetBook.statusProgres;
+    if (statusChanged && isBookCompletedStatus(nextStatus, cloudProfileData?.statusSelesai)) {
+      if (!targetBook.tglSelesai && !('tglSelesai' in finalUpdates)) {
+        finalUpdates.tglSelesai = today;
+      }
+      if (
+        !('riwayatFinal' in finalUpdates) &&
+        Array.isArray(targetBook.riwayatFinal) &&
+        targetBook.riwayatFinal.length > 0
+      ) {
+        const lastEntry = targetBook.riwayatFinal[targetBook.riwayatFinal.length - 1];
+        if (lastEntry?.tglDibukaKembali) {
+          const maxKe = targetBook.riwayatFinal.reduce(
+            (m, e) => Math.max(m, e.finalKe || 1),
+            0
+          );
+          finalUpdates.riwayatFinal = [
+            ...targetBook.riwayatFinal,
+            {
+              finalKe: maxKe + 1,
+              tglSelesai: finalUpdates.tglSelesai || targetBook.tglSelesai || today,
+              tglDibukaKembali: null,
+              alasan: null,
+              dari: null,
+            },
+          ];
+        }
+      }
     }
+
+    return finalUpdates;
+  };
+
+  // Handler update buku langsung ke Firestore dengan optimistic update & rollback
+  const handleUpdateBook = async (
+    targetBook: BookJob,
+    updates: Partial<BookJob>
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+
+    const today = getTodayIsoDate();
+    const finalUpdates = enrichCompletedBookUpdates(targetBook, updates, today);
 
     const previousBooks = books;
 
@@ -540,21 +638,7 @@ export default function App() {
 
     const today = getTodayIsoDate();
     const prepared = items.map(({ book, updates }) => {
-      const statusChanged =
-        updates.statusProgres !== undefined &&
-        updates.statusProgres !== book.statusProgres;
-      const finalUpdates: Partial<BookJob> = { ...updates };
-      if (statusChanged && !finalUpdates.updateTerakhir) {
-        finalUpdates.updateTerakhir = today;
-      }
-      if (
-        statusChanged &&
-        isBookCompletedStatus(finalUpdates.statusProgres, cloudProfileData?.statusSelesai) &&
-        !book.tglSelesai &&
-        !('tglSelesai' in finalUpdates)
-      ) {
-        finalUpdates.tglSelesai = today;
-      }
+      const finalUpdates = enrichCompletedBookUpdates(book, updates, today);
       return {
         book,
         finalUpdates,
@@ -606,6 +690,7 @@ export default function App() {
       prevUpdateTerakhir: targetBook.updateTerakhir,
       prevTglSelesaiLayout: targetBook.tglSelesaiLayout,
       prevTglSelesai: targetBook.tglSelesai ?? null,
+      prevRiwayatFinal: targetBook.riwayatFinal ? [...targetBook.riwayatFinal] : undefined,
     };
 
     const today = getTodayIsoDate();
@@ -649,6 +734,7 @@ export default function App() {
       statusProgres: snapshot.prevStatusProgres,
       updateTerakhir: snapshot.prevUpdateTerakhir,
       tglSelesai: snapshot.prevTglSelesai ?? null,
+      ...(snapshot.prevRiwayatFinal ? { riwayatFinal: snapshot.prevRiwayatFinal } : {}),
     });
   };
 
@@ -869,6 +955,474 @@ export default function App() {
     triggerSavedNotice('Tersimpan');
   };
 
+  // Simpan Aturan Batas Revisi & Biaya per Paket
+  const handleSaveRevisionSettings = (next: RevisionSettings) => {
+    if (!currentUser) return;
+    const normalized = normalizeRevisionSettings(next);
+    setRevisionSettings(normalized);
+    setUserRevisionSettings(currentUser.uid, normalized);
+    triggerSavedNotice('Tersimpan');
+  };
+
+  // Simpan Nomor Invoice Berikutnya di Akun
+  const handleSaveNextInvoiceNumber = async (nextSeq: number | null) => {
+    if (!currentUser) return;
+    try {
+      await saveUserCloudData(currentUser.uid, { nextInvoiceNumber: nextSeq });
+      triggerSavedNotice(
+        nextSeq === null
+          ? 'Nomor urut invoice direset otomatis'
+          : 'Nomor invoice berikutnya disimpan'
+      );
+    } catch (err) {
+      setError(getFirestoreErrorMessage(err));
+    }
+  };
+
+  const addDaysIso = (isoDate: string, days: number): string => {
+    const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return isoDate;
+    const dt = new Date(
+      Date.UTC(parseInt(match[1], 10), parseInt(match[2], 10) - 1, parseInt(match[3], 10))
+    );
+    dt.setUTCDate(dt.getUTCDate() + days);
+    const y = dt.getUTCFullYear();
+    const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(dt.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
+  // Terbitkan Invoice Resmi (simpan snapshot ke users/{uid}/invoices, perbarui buku/tagihanTambahan, majukan nomor urut)
+  const handlePublishInvoice = async (payload: PublishInvoicePayload): Promise<boolean> => {
+    if (!currentUser) return false;
+    try {
+      await createInvoiceRecord(currentUser.uid, payload.invoice);
+      if (payload.bookUpdates.length > 0) {
+        const ok = await handleUpdateBooksBatch(payload.bookUpdates);
+        if (!ok) return false;
+      }
+      if (payload.usedSequentialNo !== null) {
+        await saveUserCloudData(currentUser.uid, {
+          nextInvoiceNumber: payload.usedSequentialNo + 1,
+        });
+      }
+      triggerSavedNotice(`Invoice ${payload.invoice.noInvoice} diterbitkan`);
+      return true;
+    } catch (err) {
+      setError(getFirestoreErrorMessage(err));
+      return false;
+    }
+  };
+
+  // Edit Nomor / Tanggal / Status / Tgl Bayar kelompok invoice di Riwayat
+  const handleUpdateInvoiceGroup = async (
+    payload: UpdateInvoiceGroupPayload
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    try {
+      const { group, noInvoice, tglInvoice, statusBayar, tglDibayar } = payload;
+
+      if (group.invoiceRecord?.id) {
+        const recordUpdates: Partial<InvoiceRecord> = {};
+        if (noInvoice) recordUpdates.noInvoice = noInvoice;
+        if (tglInvoice) {
+          recordUpdates.tglInvoice = tglInvoice;
+          recordUpdates.dueDate = addDaysIso(
+            tglInvoice,
+            group.invoiceRecord.dueDateDays || 14
+          );
+        }
+        await updateInvoiceRecord(currentUser.uid, group.invoiceRecord.id, recordUpdates);
+      }
+
+      if (
+        !group.invoiceRecord?.id &&
+        noInvoice &&
+        group.invoiceNo &&
+        noInvoice.trim().toLowerCase() !== group.invoiceNo.trim().toLowerCase()
+      ) {
+        const oldKey = group.invoiceNo.trim().toLowerCase();
+        const existingMap = { ...(cloudProfileData?.legacyInvoiceTglKirim || {}) };
+        if (existingMap[oldKey]) {
+          existingMap[noInvoice.trim().toLowerCase()] = existingMap[oldKey];
+          delete existingMap[oldKey];
+          await saveUserCloudData(currentUser.uid, { legacyInvoiceTglKirim: existingMap });
+        }
+      }
+
+      const mergedByBook = new Map<string, { book: BookJob; updates: Partial<BookJob> }>();
+      group.rows.forEach((row) => {
+        const targetBook =
+          row.book ||
+          books.find((b) => (row.bookId ? b.id === row.bookId : b.no === row.bookNo));
+        if (!targetBook) return;
+        const bookKey = targetBook.id || String(targetBook.no);
+        const existing = mergedByBook.get(bookKey) || { book: targetBook, updates: {} };
+        if (row.isTagihanTambahan && row.tagihanTambahanId) {
+          const currentItems: TagihanTambahanItem[] =
+            existing.updates.tagihanTambahan || targetBook.tagihanTambahan || [];
+          existing.updates.tagihanTambahan = currentItems.map((item) =>
+            item.id === row.tagihanTambahanId
+              ? {
+                  ...item,
+                  status: statusBayar,
+                  noInvoice: noInvoice,
+                  tglInvoice: tglInvoice,
+                  tglDibayar: tglDibayar,
+                }
+              : item
+          );
+        } else {
+          existing.updates.noInvoice = noInvoice;
+          existing.updates.tglInvoice = tglInvoice;
+          existing.updates.statusBayar = statusBayar;
+          existing.updates.tglDibayar = tglDibayar;
+        }
+        mergedByBook.set(bookKey, existing);
+      });
+
+      if (mergedByBook.size > 0) {
+        const ok = await handleUpdateBooksBatch(Array.from(mergedByBook.values()));
+        if (!ok) return false;
+      }
+
+      triggerSavedNotice('Data invoice diperbarui');
+      return true;
+    } catch (err) {
+      setError(getFirestoreErrorMessage(err));
+      return false;
+    }
+  };
+
+  // Tandai Invoice Terkirim (isi Tgl Kirim)
+  const handleMarkInvoiceSent = async ({
+    group,
+    tglKirim,
+  }: MarkInvoiceSentPayload): Promise<boolean> => {
+    if (!currentUser) return false;
+    try {
+      if (group.invoiceRecord?.id) {
+        await updateInvoiceRecord(currentUser.uid, group.invoiceRecord.id, { tglKirim });
+      } else if (group.hasSavedInvoiceNo && group.invoiceNo) {
+        const nextMap = {
+          ...(cloudProfileData?.legacyInvoiceTglKirim || {}),
+          [group.invoiceNo.trim().toLowerCase()]: tglKirim,
+        };
+        await saveUserCloudData(currentUser.uid, { legacyInvoiceTglKirim: nextMap });
+      }
+      triggerSavedNotice('Tanggal kirim invoice disimpan');
+      return true;
+    } catch (err) {
+      setError(getFirestoreErrorMessage(err));
+      return false;
+    }
+  };
+
+  // Batalkan Invoice (Batal) + kembalikan buku/tagihanTambahan ke Belum Ditagih
+  const handleVoidInvoice = async ({
+    group,
+    voidReason,
+  }: VoidInvoicePayload): Promise<boolean> => {
+    if (!currentUser) return false;
+    try {
+      const today = getTodayIsoDate();
+      if (group.invoiceRecord?.id) {
+        await updateInvoiceRecord(currentUser.uid, group.invoiceRecord.id, {
+          status: 'Batal',
+          voidReason,
+          voidedAt: today,
+        });
+      } else {
+        const tglInv = group.tglInvoice || today;
+        const synthesizedItems: InvoiceRecordItem[] = group.rows.map((r) => {
+          const linked =
+            r.book ||
+            books.find((b) => (r.bookId ? b.id === r.bookId : b.no === r.bookNo));
+          const resolvedCompletion = linked
+            ? resolveBookCompletionDate(linked, {
+                activity,
+                logs,
+                statusSelesai: cloudProfileData?.statusSelesai,
+              })
+            : group.latestTglSelesai;
+          return {
+            itemType: r.isTagihanTambahan ? 'tagihan_tambahan' : 'book',
+            ...(r.bookId ? { bookId: r.bookId } : {}),
+            bookNo: r.bookNo,
+            judul: r.judul,
+            penulis: r.penulis,
+            halaman: r.halaman,
+            paket: r.paket,
+            task: 'Layout',
+            tglSelesai: resolvedCompletion,
+            nilaiJasa: r.nilaiJasa,
+            revisiBerbayarSnapshot: r.revisiBerbayarCount || 0,
+            biayaRevisiSnapshot: r.biayaRevisi || 0,
+            tarifRevisiSnapshot: linked?.tarifRevisiSnapshot || 0,
+            extraFees: [],
+            tagihanTambahanId: r.tagihanTambahanId || null,
+            keteranganTambahan: r.keteranganTambahan || null,
+            subtotal: r.rowTotal,
+          };
+        });
+        const subtotalJasa = group.rows.reduce((s, r) => s + (r.nilaiJasa || 0), 0);
+        const totalExtra = group.rows.reduce((s, r) => s + (r.extraFeesTotal || 0), 0);
+        await createInvoiceRecord(currentUser.uid, {
+          noInvoice: group.invoiceNo,
+          tglInvoice: tglInv,
+          dueDateDays: 14,
+          dueDate: addDaysIso(tglInv, 14),
+          clientName: 'Penerbit',
+          clientAddress: null,
+          defaultTask: 'Layout',
+          items: synthesizedItems,
+          subtotalJasa,
+          totalBiayaRevisi: group.totalBiayaRevisiSnapshot,
+          totalExtra,
+          totalTagihan: group.totalTagihan,
+          status: 'Batal',
+          tglKirim: group.tglKirim,
+          voidReason,
+          voidedAt: today,
+        });
+      }
+
+      const mergedByBook = new Map<string, { book: BookJob; updates: Partial<BookJob> }>();
+      group.rows.forEach((row) => {
+        const targetBook =
+          row.book ||
+          books.find((b) => (row.bookId ? b.id === row.bookId : b.no === row.bookNo));
+        if (!targetBook) return;
+        const bookKey = targetBook.id || String(targetBook.no);
+        const existing = mergedByBook.get(bookKey) || { book: targetBook, updates: {} };
+        if (row.isTagihanTambahan && row.tagihanTambahanId) {
+          const currentItems: TagihanTambahanItem[] =
+            existing.updates.tagihanTambahan || targetBook.tagihanTambahan || [];
+          existing.updates.tagihanTambahan = currentItems.map((item) =>
+            item.id === row.tagihanTambahanId
+              ? {
+                  ...item,
+                  status: 'Belum Ditagih',
+                  noInvoice: null,
+                  tglInvoice: null,
+                  tglDibayar: null,
+                }
+              : item
+          );
+        } else {
+          existing.updates.statusBayar = 'Belum Ditagih';
+          existing.updates.noInvoice = null;
+          existing.updates.tglInvoice = null;
+          existing.updates.tglDibayar = null;
+          existing.updates.revisiBerbayarSnapshot = null;
+          existing.updates.biayaRevisiSnapshot = null;
+          existing.updates.tarifRevisiSnapshot = null;
+        }
+        mergedByBook.set(bookKey, existing);
+      });
+
+      if (mergedByBook.size > 0) {
+        const ok = await handleUpdateBooksBatch(Array.from(mergedByBook.values()));
+        if (!ok) return false;
+      }
+
+      triggerSavedNotice(`Invoice ${group.invoiceNo} dibatalkan`);
+      return true;
+    } catch (err) {
+      setError(getFirestoreErrorMessage(err));
+      return false;
+    }
+  };
+
+  // Isi Nomor Invoice Lama untuk buku Belum Dibayar / Lunas tanpa nomor (tanpa ubah nilaiJasa atau statusBayar)
+  const handleAssignLegacyInvoiceNo = async ({
+    books: targetBooks,
+    noInvoice,
+    tglInvoice,
+    tglDibayar,
+    mergeTargetRecordId,
+  }: AssignLegacyInvoiceNoPayload): Promise<boolean> => {
+    if (!currentUser || targetBooks.length === 0) return false;
+    try {
+      const batchItems = targetBooks.map((book) => ({
+        book,
+        updates: {
+          noInvoice,
+          tglInvoice,
+          ...(tglDibayar ? { tglDibayar } : {}),
+        } as Partial<BookJob>,
+      }));
+      const ok = await handleUpdateBooksBatch(batchItems);
+      if (!ok) return false;
+
+      if (mergeTargetRecordId) {
+        const targetRecord = invoices.find((inv) => inv.id === mergeTargetRecordId);
+        if (targetRecord && targetRecord.id) {
+          const existingKeys = new Set(
+            targetRecord.items.map((it) => `${it.bookId || ''}:${it.bookNo}:${it.itemType || 'book'}`)
+          );
+          const addedItems: InvoiceRecordItem[] = targetBooks
+            .filter((b) => !existingKeys.has(`${b.id || ''}:${b.no}:book`))
+            .map((b) => ({
+              itemType: 'book',
+              ...(b.id ? { bookId: b.id } : {}),
+              bookNo: b.no,
+              judul: b.judul,
+              penulis: b.penulis,
+              halaman: b.halamanFinal || b.halamanAwal || 0,
+              paket: b.paket,
+              task: targetRecord.defaultTask || 'Layout',
+              tglSelesai: resolveBookCompletionDate(b, {
+                activity,
+                logs,
+                statusSelesai: cloudProfileData?.statusSelesai,
+              }),
+              nilaiJasa: b.nilaiJasa || 0,
+              revisiBerbayarSnapshot: b.revisiBerbayarSnapshot || 0,
+              biayaRevisiSnapshot: b.biayaRevisiSnapshot || 0,
+              tarifRevisiSnapshot: b.tarifRevisiSnapshot || 0,
+              extraFees: [],
+              tagihanTambahanId: null,
+              keteranganTambahan: null,
+              subtotal: (b.nilaiJasa || 0) + (b.biayaRevisiSnapshot || 0),
+            }));
+          if (addedItems.length > 0) {
+            const nextItems = [...targetRecord.items, ...addedItems];
+            const subtotalJasa = nextItems.reduce((s, it) => s + (it.nilaiJasa || 0), 0);
+            const totalBiayaRevisi = nextItems.reduce(
+              (s, it) => s + (it.biayaRevisiSnapshot || 0),
+              0
+            );
+            const totalExtra = nextItems.reduce(
+              (s, it) =>
+                s + (it.extraFees || []).reduce((efSum, ef) => efSum + (ef.nominal || 0), 0),
+              0
+            );
+            const totalTagihan = nextItems.reduce((s, it) => s + (it.subtotal || 0), 0);
+            await updateInvoiceRecord(currentUser.uid, targetRecord.id, {
+              items: nextItems,
+              subtotalJasa,
+              totalBiayaRevisi,
+              totalExtra,
+              totalTagihan,
+            });
+          }
+        }
+      }
+
+      triggerSavedNotice(`Nomor invoice ${noInvoice} disimpan`);
+      return true;
+    } catch (err) {
+      setError(getFirestoreErrorMessage(err));
+      return false;
+    }
+  };
+
+  // Buka Kembali buku yang sudah Finish untuk Koreksi Pasca-Final
+  const handleReopenBook = async (
+    targetBook: BookJob,
+    { alasan, dari, tanggal }: ReopenBookPayload
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    const today = getTodayIsoDate();
+    const effectiveDate = tanggal || today;
+
+    const existingHistory = Array.isArray(targetBook.riwayatFinal)
+      ? [...targetBook.riwayatFinal]
+      : [];
+    const prevCompletion = resolveBookCompletionDate(targetBook, {
+      activity,
+      logs,
+      statusSelesai: cloudProfileData?.statusSelesai,
+    });
+
+    const lastIdx = existingHistory.length - 1;
+    let nextHistory: FinalHistoryEntry[];
+    if (lastIdx >= 0 && !existingHistory[lastIdx].tglDibukaKembali) {
+      nextHistory = existingHistory.map((entry, idx) =>
+        idx === lastIdx
+          ? {
+              ...entry,
+              tglSelesai: entry.tglSelesai || prevCompletion,
+              tglDibukaKembali: effectiveDate,
+              alasan,
+              dari,
+            }
+          : entry
+      );
+    } else {
+      const maxKe = existingHistory.reduce((m, e) => Math.max(m, e.finalKe || 1), 0);
+      nextHistory = [
+        ...existingHistory,
+        {
+          finalKe: existingHistory.length === 0 ? 1 : maxKe + 1,
+          tglSelesai: prevCompletion,
+          tglDibukaKembali: effectiveDate,
+          alasan,
+          dari,
+        },
+      ];
+    }
+
+    const ok = await handleUpdateBook(targetBook, {
+      statusProgres: 'Koreksi Pasca-Final',
+      updateTerakhir: effectiveDate,
+      tglSelesai: null,
+      riwayatFinal: nextHistory,
+    });
+    if (!ok) return false;
+
+    try {
+      await addUserLog(currentUser.uid, {
+        bookId: targetBook.id || String(targetBook.no),
+        bookNo: targetBook.no,
+        tanggal: effectiveDate,
+        dari,
+        isi: `Dibuka kembali setelah final: ${alasan}`,
+        jenis: 'Revisi',
+        status: 'Baru',
+        source: 'manual',
+      });
+      await addUserActivity(currentUser.uid, {
+        type: 'book_status',
+        title: `Dibuka kembali: #${targetBook.no} ${targetBook.judul}`,
+        detail: `Koreksi pasca-final (${dari}): ${alasan}`,
+        bookId: targetBook.id,
+        bookNo: targetBook.no,
+        judul: targetBook.judul,
+      });
+    } catch (err) {
+      console.warn('Gagal menulis catatan/aktivitas pembukaan kembali:', err);
+    }
+
+    triggerSavedNotice('Buku dibuka kembali untuk koreksi');
+    return true;
+  };
+
+  // Tambah Tagihan Tambahan pada buku yang sudah pernah ditagih/lunas
+  const handleAddTagihanTambahan = async (
+    targetBook: BookJob,
+    { nominal, keterangan }: { nominal: number; keterangan: string }
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    const newItem: TagihanTambahanItem = {
+      id: `tt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      nominal: Math.max(0, Math.round(nominal)),
+      keterangan: keterangan.trim() || 'Koreksi pasca-final',
+      tanggal: getTodayIsoDate(),
+      status: 'Belum Ditagih',
+      noInvoice: null,
+      tglInvoice: null,
+      tglDibayar: null,
+    };
+    const nextList = [...(targetBook.tagihanTambahan || []), newItem];
+    const ok = await handleUpdateBook(targetBook, { tagihanTambahan: nextList });
+    if (ok) {
+      triggerSavedNotice('Tagihan tambahan ditambahkan');
+    }
+    return ok;
+  };
+
   // Unduh Template Excel (.xlsx)
   const handleDownloadTemplate = () => {
     void downloadTemplateXlsx('Template_Form_Schnell.xlsx');
@@ -891,6 +1445,10 @@ export default function App() {
     ]
   );
   const nextBookNo = books.length > 0 ? Math.max(...books.map((b) => b.no)) + 1 : 1;
+  const computedNextInvoiceSeq = useMemo(
+    () => computeDefaultNextInvoiceSeq(invoices, books),
+    [invoices, books]
+  );
 
   const { newLogsCount, urgentNewLogs } = useMemo(() => {
     const bookMap = new Map<string, BookJob>();
@@ -915,6 +1473,31 @@ export default function App() {
       })),
     };
   }, [logs, books]);
+
+  const revisionAlerts = useMemo<RevisionAlertItem[]>(() => {
+    const logsByBookKey = buildLogsByBookKeyMap(books, logs);
+    const alerts: RevisionAlertItem[] = [];
+    books.forEach((book) => {
+      if (isBookCompletedStatus(book.statusProgres, cloudProfileData?.statusSelesai)) {
+        return;
+      }
+      const bookLogs = logsByBookKey.get(getBookRevisionMapKey(book)) || [];
+      const info = computeBookRevisionInfo(book, bookLogs, revisionSettings);
+      if (info.atOrOverLimit) {
+        alerts.push({
+          book,
+          totalRevisi: info.totalRevisi,
+          batasGratis: info.batasGratis,
+          exceedsLimit: info.exceedsLimit,
+        });
+      }
+    });
+    return alerts.sort((a, b) => {
+      if (a.exceedsLimit !== b.exceedsLimit) return a.exceedsLimit ? -1 : 1;
+      if (b.totalRevisi !== a.totalRevisi) return b.totalRevisi - a.totalRevisi;
+      return a.book.no - b.book.no;
+    });
+  }, [books, logs, revisionSettings, cloudProfileData?.statusSelesai]);
 
   // 0. Tampilkan layar muat singkat saat memeriksa sesi Firebase Auth
   if (!isAuthReady) {
@@ -969,6 +1552,8 @@ export default function App() {
           diSayaCount={diSayaCount}
           newLogsCount={newLogsCount}
           urgentNewLogs={urgentNewLogs}
+          revisionAlerts={revisionAlerts}
+          onSelectRevisionBook={(b) => openBookDetail(b)}
           onOpenLogBaru={openLogTabOnBaru}
           currentUser={currentUser}
           onLogout={handleLogout}
@@ -1084,11 +1669,18 @@ export default function App() {
                   logs={logs}
                   activity={activity}
                   customStatuses={customStatuses}
+                  statusSelesai={cloudProfileData?.statusSelesai}
+                  revisionSettings={revisionSettings}
                   selectedMonth={selectedMonth}
                   onMonthChange={setSelectedMonth}
                   monthlyTarget={monthlyTarget}
                   onTabChange={setActiveTab}
                   onOpenLogBaru={openLogTabOnBaru}
+                  onOpenRevisionLimitBooks={() => {
+                    setBukuNavigationPreset({ group: 'semua', revisiMencapaiBatasOnly: true });
+                    setActiveTab('buku');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
                   onNavigateKeuangan={(subTab) => {
                     setKeuanganSubTab(subTab);
                     setActiveTab('keuangan');
@@ -1116,14 +1708,18 @@ export default function App() {
                 statusGroupOverrides={cloudProfileData?.statusGroupOverrides}
                 statusDiSaya={cloudProfileData?.statusDiSaya}
                 statusSelesai={cloudProfileData?.statusSelesai}
+                revisionSettings={revisionSettings}
                 onSelectBook={(b) => openBookDetail(b)}
                 onAddNewBook={handleAddNewBook}
                 onOpenImport={() => setIsWorkbookImportOpen(true)}
                 onQuickStatusChange={(book, nextStatus) => {
                   void handleQuickStatusChange(book, nextStatus);
                 }}
+                onReopenBook={handleReopenBook}
                 initialStatusFilter={initialStatusFilter}
                 onClearInitialStatusFilter={() => setInitialStatusFilter(null)}
+                navigationPreset={bukuNavigationPreset}
+                onClearNavigationPreset={() => setBukuNavigationPreset(null)}
               />
             )}
 
@@ -1131,6 +1727,7 @@ export default function App() {
               <LogTab
                 books={books}
                 logs={logs}
+                revisionSettings={revisionSettings}
                 onOpenBookCatatan={(b) => openBookDetail(b, 'catatan')}
                 onCreateLog={handleCreateLog}
                 onUpdateLog={handleUpdateLog}
@@ -1142,9 +1739,17 @@ export default function App() {
             {(activeTab === 'keuangan' || activeTab === 'invoice' || activeTab === 'riwayat') && (
               <KeuanganTab
                 books={books}
+                invoices={invoices}
+                nextInvoiceNumber={cloudProfileData?.nextInvoiceNumber}
+                legacyInvoiceTglKirim={cloudProfileData?.legacyInvoiceTglKirim}
                 onSelectBook={(b) => openBookDetail(b)}
                 onUpdateBook={handleUpdateBook}
                 onUpdateBooksBatch={handleUpdateBooksBatch}
+                onPublishInvoice={handlePublishInvoice}
+                onUpdateInvoiceGroup={handleUpdateInvoiceGroup}
+                onMarkInvoiceSent={handleMarkInvoiceSent}
+                onVoidInvoice={handleVoidInvoice}
+                onAssignLegacyInvoiceNo={handleAssignLegacyInvoiceNo}
                 selectedInvoiceBookId={selectedInvoiceBookId}
                 activeSubTab={
                   activeTab === 'invoice'
@@ -1164,6 +1769,7 @@ export default function App() {
                 activity={activity}
                 logs={logs}
                 statusSelesai={cloudProfileData?.statusSelesai}
+                revisionSettings={revisionSettings}
               />
             )}
 
@@ -1179,6 +1785,12 @@ export default function App() {
                 logs={logs}
                 lastImport={lastImport}
                 isRollingBackImport={isRollingBackImport}
+                statusSelesai={cloudProfileData?.statusSelesai}
+                revisionSettings={revisionSettings}
+                onSaveRevisionSettings={handleSaveRevisionSettings}
+                nextInvoiceNumber={cloudProfileData?.nextInvoiceNumber}
+                computedNextInvoiceSeq={computedNextInvoiceSeq}
+                onSaveNextInvoiceNumber={handleSaveNextInvoiceNumber}
                 onTabChange={(tab) => {
                   setActiveTab(tab);
                   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1273,6 +1885,7 @@ export default function App() {
           }
           activity={activity}
           statusSelesai={cloudProfileData?.statusSelesai}
+          revisionSettings={revisionSettings}
           customStatuses={customStatuses}
           isLoading={loading && books.length === 0}
           initialTab={detailTab}
@@ -1286,6 +1899,8 @@ export default function App() {
           onToggleBookLogStatus={handleToggleLogStatus}
           onDeleteBookLog={handleDeleteLog}
           onMarkAllBookLogsDone={handleMarkAllBookLogsDone}
+          onReopenBook={handleReopenBook}
+          onAddTagihanTambahan={handleAddTagihanTambahan}
           currentUid={currentUser.uid}
         />
       )}

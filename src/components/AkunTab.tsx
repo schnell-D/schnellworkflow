@@ -20,20 +20,28 @@ import {
   Clock,
   SlidersHorizontal,
   ChevronDown,
+  Receipt,
 } from 'lucide-react';
-import { AuthUser, BookJob, BookLog, LastImportRecord, TabType } from '../types';
+import { AuthUser, BookJob, BookLog, LastImportRecord, PaketType, RevisionSettings, TabType } from '../types';
 import { formatLogDateShort, formatRupiah } from '../utils/formatters';
 import { MOCK_BOOK_JOBS } from '../services/api';
 import {
   DEFAULT_BATAS_HARI_TERLAMBAT,
   DEFAULT_STATUS_DI_SAYA,
   DEFAULT_STATUS_SELESAI,
+  PAKET_LIST,
   STATUS_GROUPS,
   StatusGroupKey,
   getStatusGroupMeta,
   resolveStatusGroup,
 } from '../config/masterData';
-import { buildCombinedStatusList } from '../utils/bookHelpers';
+import { buildCombinedStatusList, getTodayIsoDate } from '../utils/bookHelpers';
+import { formatSequentialInvoiceNo } from '../utils/invoiceNumbering';
+import {
+  DEFAULT_REVISION_SETTINGS,
+  getUnconfiguredRevisionPackages,
+  normalizeRevisionSettings,
+} from '../utils/revisionHelpers';
 import {
   FULL_TEMPLATE_COLUMNS,
   downloadTemplateXlsx,
@@ -68,6 +76,11 @@ interface AkunTabProps {
   onSaveStatusSelesai?: (next: string) => Promise<void> | void;
   batasHariTerlambat?: number;
   onSaveBatasHariTerlambat?: (days: number) => Promise<void> | void;
+  revisionSettings?: RevisionSettings;
+  onSaveRevisionSettings?: (next: RevisionSettings) => Promise<void> | void;
+  nextInvoiceNumber?: number | null;
+  computedNextInvoiceSeq?: number;
+  onSaveNextInvoiceNumber?: (nextSeq: number | null) => Promise<void> | void;
   onTabChange: (tab: TabType) => void;
   onOpenImportCsv?: () => void;
   onOpenImportSheets?: () => void;
@@ -96,6 +109,11 @@ export const AkunTab: React.FC<AkunTabProps> = ({
   onSaveStatusSelesai,
   batasHariTerlambat = DEFAULT_BATAS_HARI_TERLAMBAT,
   onSaveBatasHariTerlambat,
+  revisionSettings = DEFAULT_REVISION_SETTINGS,
+  onSaveRevisionSettings,
+  nextInvoiceNumber = null,
+  computedNextInvoiceSeq = 1,
+  onSaveNextInvoiceNumber,
   onTabChange,
   onOpenImportCsv,
   onOpenImportSheets,
@@ -107,9 +125,47 @@ export const AkunTab: React.FC<AkunTabProps> = ({
   const [targetInput, setTargetInput] = useState<number>(monthlyTarget);
   const [batasInput, setBatasInput] = useState<string>(String(batasHariTerlambat));
   const [isEditingBatas, setIsEditingBatas] = useState(false);
+  const resolvedNextSeq =
+    typeof nextInvoiceNumber === 'number' && nextInvoiceNumber >= 1
+      ? Math.trunc(nextInvoiceNumber)
+      : Math.max(1, computedNextInvoiceSeq);
+  const [isEditingNextInv, setIsEditingNextInv] = useState(false);
+  const [nextInvInput, setNextInvInput] = useState<string>(String(resolvedNextSeq));
+  const [draftRevSettings, setDraftRevSettings] = useState<RevisionSettings>(() =>
+    normalizeRevisionSettings(revisionSettings)
+  );
+  const [revSettingsSaved, setRevSettingsSaved] = useState(false);
   const [isGroupEditorOpen, setIsGroupEditorOpen] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [confirmRollback, setConfirmRollback] = useState(false);
+
+  React.useEffect(() => {
+    setDraftRevSettings(normalizeRevisionSettings(revisionSettings));
+  }, [revisionSettings]);
+
+  React.useEffect(() => {
+    if (!isEditingNextInv) {
+      setNextInvInput(String(resolvedNextSeq));
+    }
+  }, [resolvedNextSeq, isEditingNextInv]);
+
+  const normalizedSavedRev = React.useMemo(
+    () => normalizeRevisionSettings(revisionSettings),
+    [revisionSettings]
+  );
+  const unconfiguredRevPackages = React.useMemo(
+    () => getUnconfiguredRevisionPackages(normalizedSavedRev),
+    [normalizedSavedRev]
+  );
+  const hasRevSettingsChanges = React.useMemo(
+    () =>
+      PAKET_LIST.some(
+        (p) =>
+          draftRevSettings[p].batasGratis !== normalizedSavedRev[p].batasGratis ||
+          draftRevSettings[p].biayaPerRevisi !== normalizedSavedRev[p].biayaPerRevisi
+      ),
+    [draftRevSettings, normalizedSavedRev]
+  );
 
   const allStatuses = React.useMemo(() => {
     const combined = buildCombinedStatusList(customStatuses);
@@ -416,6 +472,214 @@ export const AkunTab: React.FC<AkunTabProps> = ({
                 </button>
               </div>
             )}
+          </div>
+
+          {/* Nomor Invoice Berikutnya */}
+          <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Receipt className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <span>Nomor Invoice Berikutnya</span>
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Angka urut berikutnya saat menekan <strong>Terbitkan Invoice</strong>. Pratinjau nomor:{' '}
+                <strong className="font-mono text-slate-700 dark:text-slate-200">
+                  {formatSequentialInvoiceNo(
+                    isEditingNextInv
+                      ? Math.max(1, parseInt(nextInvInput, 10) || 1)
+                      : resolvedNextSeq,
+                    getTodayIsoDate()
+                  )}
+                </strong>
+              </div>
+            </div>
+
+            {isEditingNextInv ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const val = Math.max(1, Math.min(999999, parseInt(nextInvInput, 10) || 1));
+                  void onSaveNextInvoiceNumber?.(val);
+                  setIsEditingNextInv(false);
+                }}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={999999}
+                  value={nextInvInput}
+                  onChange={(e) => setNextInvInput(e.target.value.replace(/[^0-9]/g, ''))}
+                  className="w-24 min-h-[44px] px-3 py-1.5 rounded-xl border border-blue-500 bg-white dark:bg-slate-800 text-base sm:text-sm font-extrabold text-slate-900 dark:text-white text-center focus:outline-none tabular-nums"
+                  autoFocus
+                />
+                <button
+                  type="submit"
+                  className="min-h-[44px] px-3 py-1.5 bg-blue-600 text-white font-bold text-xs rounded-xl hover:bg-blue-700"
+                >
+                  Simpan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsEditingNextInv(false)}
+                  className="min-h-[44px] px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-xs rounded-xl"
+                >
+                  Batal
+                </button>
+              </form>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-base font-extrabold text-blue-600 dark:text-blue-400 tabular-nums">
+                  #{String(resolvedNextSeq).padStart(3, '0')}
+                </span>
+                {nextInvoiceNumber !== null && nextInvoiceNumber !== undefined && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onSaveNextInvoiceNumber?.(null);
+                    }}
+                    className="min-h-[44px] sm:min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100"
+                  >
+                    Reset Otomatis
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNextInvInput(String(resolvedNextSeq));
+                    setIsEditingNextInv(true);
+                  }}
+                  className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200"
+                >
+                  Ubah
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Batas Revisi Gratis & Biaya Revisi Tambahan per Paket */}
+          <div className="py-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <MessageSquareText className="w-4 h-4 text-orange-500" />
+                  <span>Batas Revisi Gratis &amp; Biaya Tambahan per Paket</span>
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Menghitung catatan jenis Revisi (R) dari Penulis (P), Editor (E), atau Penerbit (N). Bawaan batas gratis: 3 kali.
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={!onSaveRevisionSettings || !hasRevSettingsChanges}
+                onClick={() => {
+                  const clean = normalizeRevisionSettings(draftRevSettings);
+                  setDraftRevSettings(clean);
+                  onSaveRevisionSettings?.(clean);
+                  setRevSettingsSaved(true);
+                  setTimeout(() => setRevSettingsSaved(false), 2000);
+                }}
+                className={`min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-colors ${
+                  revSettingsSaved
+                    ? 'bg-emerald-600 text-white'
+                    : hasRevSettingsChanges
+                    ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
+                }`}
+              >
+                {revSettingsSaved ? 'Tersimpan' : 'Simpan Pengaturan Revisi'}
+              </button>
+            </div>
+
+            {unconfiguredRevPackages.length > 0 && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-800 dark:text-amber-300 font-medium">
+                Pengingat: Biaya revisi tambahan untuk paket{' '}
+                <strong>{unconfiguredRevPackages.join(', ')}</strong> masih Rp0. Isi nominal biaya agar tagihan revisi tambahan di invoice otomatis terhitung.
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {PAKET_LIST.map((paket: PaketType) => {
+                const cfg = draftRevSettings[paket];
+                return (
+                  <div
+                    key={paket}
+                    className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                        Paket {paket}
+                      </span>
+                      {cfg.biayaPerRevisi === 0 && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                          Rp0
+                        </span>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor={`rev-batas-${paket}`}
+                        className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1"
+                      >
+                        Batas Revisi Gratis
+                      </label>
+                      <input
+                        id={`rev-batas-${paket}`}
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={999}
+                        value={cfg.batasGratis}
+                        onChange={(e) => {
+                          const parsed = parseInt(e.target.value, 10);
+                          setDraftRevSettings((prev) => ({
+                            ...prev,
+                            [paket]: {
+                              ...prev[paket],
+                              batasGratis: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
+                            },
+                          }));
+                        }}
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-base sm:text-xs font-bold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor={`rev-biaya-${paket}`}
+                        className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1"
+                      >
+                        Biaya Tambahan / Revisi (Rp)
+                      </label>
+                      <input
+                        id={`rev-biaya-${paket}`}
+                        type="text"
+                        inputMode="numeric"
+                        value={cfg.biayaPerRevisi === 0 ? '' : String(cfg.biayaPerRevisi)}
+                        placeholder="0"
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/[^0-9]/g, '');
+                          const parsed = raw ? parseInt(raw, 10) : 0;
+                          setDraftRevSettings((prev) => ({
+                            ...prev,
+                            [paket]: {
+                              ...prev[paket],
+                              biayaPerRevisi: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
+                            },
+                          }));
+                        }}
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-base sm:text-xs font-bold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 block tabular-nums">
+                        {formatRupiah(cfg.biayaPerRevisi)} / revisi
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {/* Daftar Status "Di Saya" & Status Selesai */}

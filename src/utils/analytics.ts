@@ -326,6 +326,7 @@ const STATUS_COLORS: Record<string, string> = {
   'Di Coped': '#F59E0B',
   'Di Saya': '#2F6BDE',
   'Kirim file awal layout': '#0EA5E9',
+  'Koreksi Pasca-Final': '#EA580C',
   'Masalah saat Kor penulis': '#E5484D',
 };
 
@@ -349,6 +350,7 @@ export function computeStatusDistribution(books: BookJob[]): StatusDistribution[
     'Di Coped',
     'Di Saya',
     'Kirim file awal layout',
+    'Koreksi Pasca-Final',
     'Masalah saat Kor penulis',
   ];
 

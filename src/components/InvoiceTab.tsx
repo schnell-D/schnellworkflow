@@ -1,36 +1,54 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Printer,
-  Copy,
   Check,
   Receipt,
-  CreditCard,
   CheckSquare,
   Square,
   Plus,
   Trash2,
-  Calendar,
-  Building,
-  User,
-  Tag,
   AlertCircle,
-  HelpCircle,
   Search,
   X,
   ChevronDown,
   ChevronUp,
+  Send,
+  RotateCcw,
+  ArrowRight,
 } from 'lucide-react';
-import { ActivityEntry, BookJob, BookLog } from '../types';
 import {
-  formatRupiah,
-  formatDateIndo,
-  angkaTerbilang,
-  getInvoiceNumber,
-} from '../utils/formatters';
+  ActivityEntry,
+  BookJob,
+  BookLog,
+  InvoiceRecord,
+  InvoiceRecordItem,
+  RevisionSettings,
+  TagihanTambahanItem,
+} from '../types';
+import { formatRupiah, formatDateIndo } from '../utils/formatters';
+import { getTodayIsoDate } from '../utils/bookHelpers';
 import {
   isBookCompletedStatus,
   resolveBookCompletionDate,
+  resolveSavedInvoiceNumber,
 } from '../utils/invoiceHistoryHelpers';
+import {
+  BookRevisionInfo,
+  DEFAULT_REVISION_SETTINGS,
+  buildLogsByBookKeyMap,
+  computeBookRevisionInfo,
+  getBookRevisionMapKey,
+} from '../utils/revisionHelpers';
+import {
+  findDuplicateInvoiceConflict,
+  formatSequentialInvoiceNo,
+  parseSequentialInvoiceSuffix,
+  resolveNextInvoiceSeq,
+} from '../utils/invoiceNumbering';
+import {
+  InvoicePrintableSheet,
+  PrintableInvoiceRow,
+} from './InvoicePrintableSheet';
 
 export interface BookExtraFee {
   id: string;
@@ -38,207 +56,400 @@ export interface BookExtraFee {
   nominal: number;
 }
 
+interface SelectableBillingItem {
+  itemKey: string;
+  itemType: 'book' | 'tagihan_tambahan';
+  book: BookJob;
+  tagihanTambahan?: TagihanTambahanItem;
+  isReadyToBill: boolean;
+}
+
+export interface PublishInvoicePayload {
+  invoice: Omit<InvoiceRecord, 'id' | 'createdAt' | 'updatedAt'>;
+  bookUpdates: Array<{ book: BookJob; updates: Partial<BookJob> }>;
+  usedSequentialNo: number | null;
+}
+
 interface InvoiceTabProps {
   books: BookJob[];
+  invoices?: InvoiceRecord[];
+  nextInvoiceNumber?: number | null;
   selectedBookId?: number | null;
+  selectedBookTrigger?: { bookNo: number; nonce: number } | null;
+  onConsumeSelectedBookTrigger?: () => void;
+  currentUid?: string;
+  onPublishInvoice?: (payload: PublishInvoicePayload) => Promise<boolean>;
+  onUpdateBooksBatch?: (
+    items: Array<{ book: BookJob; updates: Partial<BookJob> }>
+  ) => Promise<boolean>;
+  onGoToRiwayat?: () => void;
   activity?: ActivityEntry[];
   logs?: BookLog[];
   statusSelesai?: string;
+  revisionSettings?: RevisionSettings;
+}
+
+function addDaysIso(baseIso: string, days: number): string {
+  try {
+    const parts = baseIso.split('-').map((n) => parseInt(n, 10));
+    if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+      const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
+      return dt.toISOString().split('T')[0];
+    }
+    const d = new Date(baseIso);
+    d.setDate(d.getDate() + days);
+    return d.toISOString().split('T')[0];
+  } catch {
+    return getTodayIsoDate();
+  }
 }
 
 export const InvoiceTab: React.FC<InvoiceTabProps> = ({
   books,
+  invoices = [],
+  nextInvoiceNumber = null,
   selectedBookId,
+  selectedBookTrigger,
+  onConsumeSelectedBookTrigger,
+  onPublishInvoice,
+  onGoToRiwayat,
   activity,
-  logs,
+  logs = [],
   statusSelesai,
+  revisionSettings = DEFAULT_REVISION_SETTINGS,
 }) => {
-  // 1. Saring HANYA BUKU YANG SUDAH SELESAI
+  // 1. Saring buku selesai + item tagihan tambahan yang siap/perlu ditagih
   const finishedBooks = useMemo(() => {
     return books.filter((b) => isBookCompletedStatus(b.statusProgres, statusSelesai));
   }, [books, statusSelesai]);
 
-  // ID buku yang dipilih untuk di-invoice
-  const [selectedBookIds, setSelectedBookIds] = useState<number[]>(() => {
-    if (selectedBookId && finishedBooks.some((b) => b.no === selectedBookId)) {
-      return [selectedBookId];
+  const selectableItems = useMemo<SelectableBillingItem[]>(() => {
+    const list: SelectableBillingItem[] = [];
+
+    finishedBooks.forEach((book) => {
+      const savedNo = resolveSavedInvoiceNumber(book);
+      const isReady = book.statusBayar === 'Belum Ditagih' && !savedNo;
+      list.push({
+        itemKey: `book:${book.id || book.no}`,
+        itemType: 'book',
+        book,
+        isReadyToBill: isReady,
+      });
+    });
+
+    books.forEach((book) => {
+      if (!Array.isArray(book.tagihanTambahan)) return;
+      book.tagihanTambahan.forEach((item) => {
+        if (item.status === 'Belum Ditagih' && !item.noInvoice) {
+          list.push({
+            itemKey: `extra:${book.id || book.no}:${item.id}`,
+            itemType: 'tagihan_tambahan',
+            book,
+            tagihanTambahan: item,
+            isReadyToBill: true,
+          });
+        }
+      });
+    });
+
+    return list;
+  }, [finishedBooks, books]);
+
+  const readyToBillItems = useMemo(
+    () => selectableItems.filter((item) => item.isReadyToBill),
+    [selectableItems]
+  );
+
+  // Item terpilih untuk di-invoice
+  const [selectedItemKeys, setSelectedItemKeys] = useState<string[]>(() => {
+    if (selectedBookId) {
+      const match = selectableItems.find(
+        (item) => item.itemType === 'book' && item.book.no === selectedBookId
+      );
+      if (match) return [match.itemKey];
     }
-    const readyToBill = finishedBooks.filter((b) => b.statusBayar === 'Belum Ditagih');
-    if (readyToBill.length > 0) return [readyToBill[0].no];
-    return finishedBooks.length > 0 ? [finishedBooks[0].no] : [];
+    if (readyToBillItems.length > 0) return [readyToBillItems[0].itemKey];
+    return [];
   });
 
-  // Task per buku ('Layout' atau 'Desain')
-  const [taskTypes, setTaskTypes] = useState<Record<number, 'Layout' | 'Desain'>>({});
+  // Hapus key yang tidak lagi valid (mis. setelah terbit atau data berubah)
+  useEffect(() => {
+    const validSet = new Set(selectableItems.map((i) => i.itemKey));
+    setSelectedItemKeys((prev) => prev.filter((k) => validSet.has(k)));
+  }, [selectableItems]);
 
-  // 1. FORM DI ATAS LIST BUKU
-  const [customInvoiceNo, setCustomInvoiceNo] = useState('');
-  const [invoiceDate, setInvoiceDate] = useState('2026-11-02');
-  const [dueDateDays, setDueDateDays] = useState<number>(14); // 7, 14, 30 hari
+  // Task per item ('Layout' atau 'Desain')
+  const [taskTypes, setTaskTypes] = useState<Record<string, 'Layout' | 'Desain'>>({});
+
+  // Form tagihan & klien
+  const [invoiceDate, setInvoiceDate] = useState<string>(() => getTodayIsoDate());
+  const nextSeq = useMemo(
+    () => resolveNextInvoiceSeq(invoices, books, nextInvoiceNumber),
+    [invoices, books, nextInvoiceNumber]
+  );
+  const autoInvoiceNo = useMemo(
+    () => formatSequentialInvoiceNo(nextSeq, invoiceDate),
+    [nextSeq, invoiceDate]
+  );
+
+  const [isManualInvoiceNo, setIsManualInvoiceNo] = useState<boolean>(false);
+  const [invoiceNoInput, setInvoiceNoInput] = useState<string>(() =>
+    formatSequentialInvoiceNo(
+      resolveNextInvoiceSeq(invoices, books, nextInvoiceNumber),
+      getTodayIsoDate()
+    )
+  );
+
+  useEffect(() => {
+    if (!isManualInvoiceNo) {
+      setInvoiceNoInput(autoInvoiceNo);
+    }
+  }, [autoInvoiceNo, isManualInvoiceNo]);
+
+  const [dueDateDays, setDueDateDays] = useState<number>(14);
   const [recipientName, setRecipientName] = useState('');
   const [recipientAddress, setRecipientAddress] = useState('');
   const [defaultTask, setDefaultTask] = useState<'Layout' | 'Desain'>('Layout');
 
-  // 2. TAMBAHAN BIAYA PER BUKU (disimpan dengan kunci bookNo)
-  // Contoh: { 1: [{ id: 'e1', keterangan: 'Ongkir kirim revisi fisik', nominal: 50000 }] }
-  const [bookExtras, setBookExtras] = useState<Record<number, BookExtraFee[]>>({
-    1: [
-      {
-        id: 'init-1',
-        keterangan: 'Ongkir ekspedisi kirim dummy buku cetak revisi fisik',
-        nominal: 50000,
-      },
-    ],
-  });
+  // Tambahan biaya per item invoice (kosong secara bawaan, tanpa sample hardcode)
+  const [itemExtras, setItemExtras] = useState<Record<string, BookExtraFee[]>>({});
+  const [expandedExtras, setExpandedExtras] = useState<Record<string, boolean>>({});
+  const [revisionFeeOverrides, setRevisionFeeOverrides] = useState<
+    Record<string, { nominal?: number; deleted?: boolean }>
+  >({});
 
-  const [copied, setCopied] = useState(false);
+  const [isPublishingInvoice, setIsPublishingInvoice] = useState(false);
+  const [publishedNoticeNo, setPublishedNoticeNo] = useState<string | null>(null);
+  const [publishError, setPublishError] = useState<string | null>(null);
 
-  // Filter & Pencarian Buku
+  // Filter & Pencarian Item
   const [bookSearchQuery, setBookSearchQuery] = useState('');
-  const [bookFilterStatus, setBookFilterStatus] = useState<'semua' | 'siapTagih' | 'terpilih'>('semua');
-  const [expandedExtras, setExpandedExtras] = useState<Record<number, boolean>>({ 1: true });
+  const [bookFilterStatus, setBookFilterStatus] = useState<'semua' | 'siapTagih' | 'terpilih'>(
+    'siapTagih'
+  );
 
-  // Jumlah buku siap tagih (belum ditagih)
-  const readyToBillCount = useMemo(() => {
-    return finishedBooks.filter((b) => b.statusBayar === 'Belum Ditagih').length;
-  }, [finishedBooks]);
+  useEffect(() => {
+    if (!selectedBookTrigger) return;
+    const matchBook = selectableItems.find(
+      (item) => item.itemType === 'book' && item.book.no === selectedBookTrigger.bookNo
+    );
+    if (matchBook) {
+      setSelectedItemKeys((prev) =>
+        prev.includes(matchBook.itemKey) ? prev : [...prev, matchBook.itemKey]
+      );
+      if (!matchBook.isReadyToBill) {
+        setBookFilterStatus('semua');
+      }
+    }
+    onConsumeSelectedBookTrigger?.();
+  }, [selectedBookTrigger, selectableItems, onConsumeSelectedBookTrigger]);
 
-  // Saring buku selesai berdasarkan pencarian & filter
-  const displayedFinishedBooks = useMemo(() => {
-    return finishedBooks.filter((book) => {
-      // Pencarian (judul, penulis, no)
+  const revisionInfoByBookKey = useMemo(() => {
+    const groupedLogs = buildLogsByBookKeyMap(books, logs);
+    const map = new Map<string, BookRevisionInfo>();
+    books.forEach((b) => {
+      const key = getBookRevisionMapKey(b);
+      map.set(key, computeBookRevisionInfo(b, groupedLogs.get(key) || [], revisionSettings));
+    });
+    return map;
+  }, [books, logs, revisionSettings]);
+
+  const getEffectiveBookRevisionData = (book: BookJob, itemKey: string) => {
+    const revInfo = revisionInfoByBookKey.get(getBookRevisionMapKey(book));
+    if (revInfo?.hasInvoiceSnapshot) {
+      return {
+        paidCount: revInfo.effectivePaidCount,
+        fee: revInfo.effectiveExtraFee,
+        rate: revInfo.effectiveRatePerUnit,
+        isSnapshot: true,
+        isDeleted: false,
+        isEdited: false,
+        defaultFee: revInfo.effectiveExtraFee,
+      };
+    }
+
+    const defaultPaidCount = revInfo?.paidRevisionsCount ?? 0;
+    const defaultFee = revInfo?.computedExtraFee ?? 0;
+    const rate = revInfo?.biayaPerRevisi ?? 0;
+    const override = revisionFeeOverrides[itemKey];
+
+    if (override?.deleted) {
+      return {
+        paidCount: defaultPaidCount,
+        fee: 0,
+        rate,
+        isSnapshot: false,
+        isDeleted: true,
+        isEdited: false,
+        defaultFee,
+      };
+    }
+
+    if (override?.nominal !== undefined) {
+      const nextNominal = Math.max(0, Math.round(override.nominal));
+      return {
+        paidCount: defaultPaidCount,
+        fee: nextNominal,
+        rate,
+        isSnapshot: false,
+        isDeleted: false,
+        isEdited: nextNominal !== defaultFee,
+        defaultFee,
+      };
+    }
+
+    return {
+      paidCount: defaultPaidCount,
+      fee: defaultFee,
+      rate,
+      isSnapshot: false,
+      isDeleted: false,
+      isEdited: false,
+      defaultFee,
+    };
+  };
+
+  // Item yang tampil di daftar pilihan
+  const displayedItems = useMemo(() => {
+    return selectableItems.filter((item) => {
       if (bookSearchQuery.trim()) {
         const q = bookSearchQuery.toLowerCase();
-        const matchTitle = book.judul.toLowerCase().includes(q);
-        const matchAuthor = book.penulis.toLowerCase().includes(q);
-        const matchNo = `#${book.no}`.includes(q) || String(book.no) === q;
-        if (!matchTitle && !matchAuthor && !matchNo) return false;
+        const matchTitle = item.book.judul.toLowerCase().includes(q);
+        const matchAuthor = item.book.penulis.toLowerCase().includes(q);
+        const matchNo = `#${item.book.no}`.includes(q) || String(item.book.no) === q;
+        const matchExtra = item.tagihanTambahan
+          ? item.tagihanTambahan.keterangan.toLowerCase().includes(q)
+          : false;
+        if (!matchTitle && !matchAuthor && !matchNo && !matchExtra) return false;
       }
 
-      // Filter status
-      if (bookFilterStatus === 'siapTagih' && book.statusBayar !== 'Belum Ditagih') {
+      if (bookFilterStatus === 'siapTagih' && !item.isReadyToBill) {
         return false;
       }
-      if (bookFilterStatus === 'terpilih' && !selectedBookIds.includes(book.no)) {
+      if (bookFilterStatus === 'terpilih' && !selectedItemKeys.includes(item.itemKey)) {
         return false;
       }
 
       return true;
     });
-  }, [finishedBooks, bookSearchQuery, bookFilterStatus, selectedBookIds]);
+  }, [selectableItems, bookSearchQuery, bookFilterStatus, selectedItemKeys]);
 
-  // Daftar buku yang aktif dipilih dalam invoice ini
-  const invoicedBooks = useMemo(() => {
-    return finishedBooks.filter((b) => selectedBookIds.includes(b.no));
-  }, [finishedBooks, selectedBookIds]);
+  // Item yang aktif dipilih dalam invoice ini
+  const invoicedItems = useMemo(() => {
+    return selectableItems.filter((item) => selectedItemKeys.includes(item.itemKey));
+  }, [selectableItems, selectedItemKeys]);
 
-  // Nomor Invoice Otomatis
-  const primaryBookNo = invoicedBooks[0]?.no || 1;
-  const autoInvoiceNo = useMemo(() => {
-    return getInvoiceNumber(primaryBookNo, invoiceDate);
-  }, [primaryBookNo, invoiceDate]);
+  const activeInvoiceNo = invoiceNoInput.trim() || autoInvoiceNo;
 
-  const activeInvoiceNo = customInvoiceNo.trim() || autoInvoiceNo;
+  const duplicateConflict = useMemo(() => {
+    if (!activeInvoiceNo) return null;
+    return findDuplicateInvoiceConflict(activeInvoiceNo, invoices, books);
+  }, [activeInvoiceNo, invoices, books]);
 
-  // Tanggal Jatuh Tempo
-  const dueDateStr = useMemo(() => {
-    try {
-      const d = new Date(invoiceDate);
-      d.setDate(d.getDate() + dueDateDays);
-      return d.toISOString().split('T')[0];
-    } catch {
-      return '2026-11-16';
-    }
-  }, [invoiceDate, dueDateDays]);
+  const alreadyBilledSelectedBooks = useMemo(
+    () => invoicedItems.filter((item) => item.itemType === 'book' && !item.isReadyToBill),
+    [invoicedItems]
+  );
 
-  // Perhitungan Subtotal Jasa Buku dan Biaya Tambahan Per Buku
-  const subtotalJasaMurni = invoicedBooks.reduce((sum, b) => sum + b.nilaiJasa, 0);
+  const dueDateStr = useMemo(
+    () => addDaysIso(invoiceDate, dueDateDays),
+    [invoiceDate, dueDateDays]
+  );
 
-  const totalExtraAll = invoicedBooks.reduce((sum, b) => {
-    const extras = bookExtras[b.no] || [];
-    const bookExtraTotal = extras.reduce((eSum, item) => eSum + (item.nominal || 0), 0);
-    return sum + bookExtraTotal;
+  // Perhitungan total tagihan
+  const subtotalJasaMurni = invoicedItems.reduce(
+    (sum, item) =>
+      sum +
+      (item.itemType === 'tagihan_tambahan'
+        ? item.tagihanTambahan?.nominal || 0
+        : item.book.nilaiJasa || 0),
+    0
+  );
+
+  const totalRevisionFees = invoicedItems.reduce(
+    (sum, item) =>
+      sum +
+      (item.itemType === 'book'
+        ? getEffectiveBookRevisionData(item.book, item.itemKey).fee
+        : 0),
+    0
+  );
+
+  const totalExtraAll = invoicedItems.reduce((sum, item) => {
+    const extras = itemExtras[item.itemKey] || [];
+    const itemExtraTotal = extras.reduce((eSum, e) => eSum + (e.nominal || 0), 0);
+    return sum + itemExtraTotal;
   }, 0);
 
-  const totalTagihan = subtotalJasaMurni + totalExtraAll;
+  const totalTagihan = subtotalJasaMurni + totalRevisionFees + totalExtraAll;
 
-  // Nama Klien Ditagihkan
-  const displayClientName = recipientName.trim() || invoicedBooks[0]?.penulis || 'Klien / Penerbit Buku';
+  const displayClientName =
+    recipientName.trim() || invoicedItems[0]?.book.penulis || 'Klien / Penerbit Buku';
 
-  // Toggle pilihan buku
-  const toggleSelectBook = (id: number) => {
-    if (selectedBookIds.includes(id)) {
-      if (selectedBookIds.length > 1) {
-        setSelectedBookIds(selectedBookIds.filter((bId) => bId !== id));
-      }
-    } else {
-      setSelectedBookIds([...selectedBookIds, id]);
-    }
-  };
-
-  // Helper Tambah Biaya Tambahan untuk Buku Tertentu
-  const addExtraFeeToBook = (bookNo: number) => {
-    const current = bookExtras[bookNo] || [];
-    const newEntry: BookExtraFee = {
-      id: `extra-${Date.now()}-${Math.random()}`,
-      keterangan: '',
-      nominal: 0,
-    };
-    setBookExtras({
-      ...bookExtras,
-      [bookNo]: [...current, newEntry],
-    });
-    setExpandedExtras((prev) => ({ ...prev, [bookNo]: true }));
-  };
-
-  const toggleExpandExtras = (bookNo: number) => {
-    setExpandedExtras((prev) => ({ ...prev, [bookNo]: !prev[bookNo] }));
+  const toggleSelectItem = (itemKey: string) => {
+    setPublishError(null);
+    setSelectedItemKeys((prev) =>
+      prev.includes(itemKey) ? prev.filter((k) => k !== itemKey) : [...prev, itemKey]
+    );
   };
 
   const handleSelectAllDisplayed = () => {
-    const ids = displayedFinishedBooks.map((b) => b.no);
-    const combined = Array.from(new Set([...selectedBookIds, ...ids]));
-    setSelectedBookIds(combined);
+    const keys = displayedItems.map((item) => item.itemKey);
+    setSelectedItemKeys((prev) => Array.from(new Set([...prev, ...keys])));
   };
 
   const handleDeselectAll = () => {
-    if (selectedBookIds.length > 1) {
-      setSelectedBookIds([selectedBookIds[0]]);
-    }
+    setSelectedItemKeys([]);
+  };
+
+  const addExtraFeeToItem = (itemKey: string) => {
+    const current = itemExtras[itemKey] || [];
+    const newEntry: BookExtraFee = {
+      id: `extra-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      keterangan: '',
+      nominal: 0,
+    };
+    setItemExtras({
+      ...itemExtras,
+      [itemKey]: [...current, newEntry],
+    });
+    setExpandedExtras((prev) => ({ ...prev, [itemKey]: true }));
+  };
+
+  const toggleExpandExtras = (itemKey: string) => {
+    setExpandedExtras((prev) => ({ ...prev, [itemKey]: !prev[itemKey] }));
   };
 
   const updateExtraFeeField = (
-    bookNo: number,
+    itemKey: string,
     extraId: string,
     field: 'keterangan' | 'nominal',
     value: string
   ) => {
-    const current = bookExtras[bookNo] || [];
-    setBookExtras({
-      ...bookExtras,
-      [bookNo]: current.map((item): BookExtraFee => {
-        if (item.id === extraId) {
-          if (field === 'nominal') {
-            const num = parseInt(value.replace(/[^0-9]/g, ''), 10) || 0;
-            return { ...item, nominal: num };
-          }
-          return { ...item, keterangan: value };
+    const current = itemExtras[itemKey] || [];
+    setItemExtras({
+      ...itemExtras,
+      [itemKey]: current.map((item): BookExtraFee => {
+        if (item.id !== extraId) return item;
+        if (field === 'nominal') {
+          const num = parseInt(value.replace(/[^0-9]/g, ''), 10) || 0;
+          return { ...item, nominal: num };
         }
-        return item;
+        return { ...item, keterangan: value };
       }),
     });
   };
 
-  const removeExtraFeeFromBook = (bookNo: number, extraId: string) => {
-    const current = bookExtras[bookNo] || [];
-    setBookExtras({
-      ...bookExtras,
-      [bookNo]: current.filter((item) => item.id !== extraId),
+  const removeExtraFeeFromItem = (itemKey: string, extraId: string) => {
+    const current = itemExtras[itemKey] || [];
+    setItemExtras({
+      ...itemExtras,
+      [itemKey]: current.filter((item) => item.id !== extraId),
     });
   };
 
-  const handlePrint = () => {
-    // Lepas kelas dark sementara saat dialog cetak terbuka agar tidak tercetak hitam
+  // Pratinjau Cetak Draf (TIDAK menyimpan apa pun, TIDAK memajukan nomor urut, TIDAK mengubah status buku)
+  const handlePrintDraft = () => {
     const isDarkActive = document.documentElement.classList.contains('dark');
     if (isDarkActive) {
       document.documentElement.classList.remove('dark');
@@ -252,50 +463,226 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
     }, 80);
   };
 
-  const handleCopyWhatsApp = () => {
-    const textLines = [
-      `🧾 *FAKTUR INVOICE TAGIHAN LAYOUT BUKU*`,
-      `────────────────────────`,
-      `📄 *Nomor Invoice:* ${activeInvoiceNo}`,
-      `📅 *Tanggal Invoice:* ${formatDateIndo(invoiceDate)}`,
-      `⏳ *Jatuh Tempo:* ${formatDateIndo(dueDateStr)} (${dueDateDays} hari)`,
-      `👤 *Ditagihkan Kepada:* ${displayClientName}`,
-      ...(recipientAddress ? [`🏢 *Alamat Klien:* ${recipientAddress}`] : []),
-      `────────────────────────`,
-      `📚 *RINCIAN PEKERJAAN & BIAYA PER BUKU:*`,
-      ...invoicedBooks.map((b, idx) => {
-        const task = taskTypes[b.no] || defaultTask;
-        const extras = (bookExtras[b.no] || []).filter(
-          (e) => e.nominal > 0 && e.keterangan.trim() !== ''
+  // Terbitkan Invoice Resmi
+  const handlePublishOfficialInvoice = async () => {
+    if (!onPublishInvoice || invoicedItems.length === 0 || isPublishingInvoice) return;
+
+    if (!activeInvoiceNo) {
+      setPublishError('Nomor invoice wajib diisi.');
+      return;
+    }
+
+    if (duplicateConflict) {
+      setPublishError(duplicateConflict.detail);
+      return;
+    }
+
+    if (alreadyBilledSelectedBooks.length > 0) {
+      setPublishError(
+        `Buku #${alreadyBilledSelectedBooks[0].book.no} (${alreadyBilledSelectedBooks[0].book.judul}) sudah masuk invoice (${alreadyBilledSelectedBooks[0].book.noInvoice || alreadyBilledSelectedBooks[0].book.statusBayar}) dan tidak bisa ditagih ulang nilai jasanya. Gunakan "Tambah Tagihan Tambahan" di detail buku bila ada biaya baru.`
+      );
+      return;
+    }
+
+    setPublishError(null);
+    setIsPublishingInvoice(true);
+
+    const invoiceItems: InvoiceRecordItem[] = [];
+    const bookUpdatesMap = new Map<string, { book: BookJob; updates: Partial<BookJob> }>();
+
+    const getBookUpdateEntry = (book: BookJob) => {
+      const k = book.id || `no:${book.no}`;
+      let entry = bookUpdatesMap.get(k);
+      if (!entry) {
+        entry = { book, updates: {} };
+        bookUpdatesMap.set(k, entry);
+      }
+      return entry;
+    };
+
+    invoicedItems.forEach((sel) => {
+      const task = taskTypes[sel.itemKey] || defaultTask;
+      const validExtras = (itemExtras[sel.itemKey] || [])
+        .filter((e) => e.nominal > 0 && e.keterangan.trim() !== '')
+        .map((e) => ({
+          id: e.id,
+          keterangan: e.keterangan.trim(),
+          nominal: e.nominal,
+        }));
+      const extraSum = validExtras.reduce((s, e) => s + e.nominal, 0);
+      const tglSelesai = resolveBookCompletionDate(sel.book, {
+        activity,
+        logs,
+        statusSelesai,
+      });
+      const hlm = sel.book.halamanFinal || sel.book.halamanAwal || 0;
+
+      if (sel.itemType === 'tagihan_tambahan' && sel.tagihanTambahan) {
+        const nominal = sel.tagihanTambahan.nominal || 0;
+        invoiceItems.push({
+          itemType: 'tagihan_tambahan',
+          bookId: sel.book.id,
+          bookNo: sel.book.no,
+          judul: sel.book.judul,
+          penulis: sel.book.penulis,
+          halaman: hlm,
+          paket: sel.book.paket,
+          task,
+          tglSelesai,
+          nilaiJasa: nominal,
+          revisiBerbayarSnapshot: 0,
+          biayaRevisiSnapshot: 0,
+          tarifRevisiSnapshot: 0,
+          extraFees: validExtras,
+          tagihanTambahanId: sel.tagihanTambahan.id,
+          keteranganTambahan: sel.tagihanTambahan.keterangan,
+          subtotal: nominal + extraSum,
+        });
+
+        const entry = getBookUpdateEntry(sel.book);
+        const baseList = entry.updates.tagihanTambahan ?? sel.book.tagihanTambahan ?? [];
+        entry.updates.tagihanTambahan = baseList.map((t) =>
+          t.id === sel.tagihanTambahan!.id
+            ? {
+                ...t,
+                status: 'Belum Dibayar',
+                noInvoice: activeInvoiceNo,
+                tglInvoice: invoiceDate,
+              }
+            : t
         );
-        const extraSum = extras.reduce((s, e) => s + e.nominal, 0);
-        const bookTotal = b.nilaiJasa + extraSum;
+      } else {
+        const revData = getEffectiveBookRevisionData(sel.book, sel.itemKey);
+        const nilaiJasa = sel.book.nilaiJasa || 0;
+        invoiceItems.push({
+          itemType: 'book',
+          bookId: sel.book.id,
+          bookNo: sel.book.no,
+          judul: sel.book.judul,
+          penulis: sel.book.penulis,
+          halaman: hlm,
+          paket: sel.book.paket,
+          task,
+          tglSelesai,
+          nilaiJasa,
+          revisiBerbayarSnapshot: revData.fee > 0 ? revData.paidCount : 0,
+          biayaRevisiSnapshot: revData.fee,
+          tarifRevisiSnapshot: revData.rate,
+          extraFees: validExtras,
+          subtotal: nilaiJasa + revData.fee + extraSum,
+        });
 
-        let bookBlock = `${idx + 1}. *${b.judul}*\n   ✍️ ${b.penulis} | Task: ${task} | ${b.paket} | ${b.halamanFinal || b.halamanAwal} hlm. | Jasa: ${formatRupiah(b.nilaiJasa)}`;
-        if (extras.length > 0) {
-          bookBlock += `\n   📦 *Tambahan Biaya Buku Ini:*`;
-          extras.forEach((e) => {
-            bookBlock += `\n      • ${e.keterangan}: +${formatRupiah(e.nominal)}`;
-          });
-          bookBlock += `\n   👉 *Subtotal Buku: ${formatRupiah(bookTotal)}*`;
+        const entry = getBookUpdateEntry(sel.book);
+        entry.updates.noInvoice = activeInvoiceNo;
+        entry.updates.tglInvoice = invoiceDate;
+        entry.updates.statusBayar = 'Belum Dibayar';
+        if (!revData.isSnapshot) {
+          entry.updates.revisiBerbayarSnapshot = revData.fee > 0 ? revData.paidCount : 0;
+          entry.updates.biayaRevisiSnapshot = revData.fee;
+          entry.updates.tarifRevisiSnapshot = revData.rate;
         }
-        return bookBlock;
-      }),
-      `────────────────────────`,
-      `💵 *TOTAL TAGIHAN: ${formatRupiah(totalTagihan)}*`,
-      `_(${angkaTerbilang(totalTagihan)})_`,
-      ``,
-      `💳 *Informasi Pembayaran:*`,
-      `Bank Transfer: BCA *604 - 203 - 5544*`,
-      `Atas Nama: Achmad Fazri Ramadhani`,
-      `────────────────────────`,
-      `_Mohon konfirmasi bukti transfer via WhatsApp jika pembayaran telah dilakukan. Terima kasih._`,
-    ];
+      }
+    });
 
-    navigator.clipboard.writeText(textLines.join('\n'));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
+    const usedSequentialNo = parseSequentialInvoiceSuffix(activeInvoiceNo);
+    const ok = await onPublishInvoice({
+      invoice: {
+        noInvoice: activeInvoiceNo,
+        tglInvoice: invoiceDate,
+        dueDateDays,
+        dueDate: dueDateStr,
+        clientName: displayClientName,
+        clientAddress: recipientAddress.trim() || null,
+        defaultTask,
+        items: invoiceItems,
+        subtotalJasa: subtotalJasaMurni,
+        totalBiayaRevisi: totalRevisionFees,
+        totalExtra: totalExtraAll,
+        totalTagihan,
+        status: 'Terbit',
+        tglKirim: null,
+      },
+      bookUpdates: Array.from(bookUpdatesMap.values()),
+      usedSequentialNo,
+    });
+
+    setIsPublishingInvoice(false);
+    if (ok) {
+      setPublishedNoticeNo(activeInvoiceNo);
+      setIsManualInvoiceNo(false);
+      setSelectedItemKeys([]);
+      setItemExtras({});
+      setExpandedExtras({});
+      setRevisionFeeOverrides({});
+    }
   };
+
+  // Baris untuk komponen InvoicePrintableSheet (Pratinjau Draf)
+  const printableRows = useMemo<PrintableInvoiceRow[]>(() => {
+    return invoicedItems.map((sel) => {
+      const task = taskTypes[sel.itemKey] || defaultTask;
+      const tglSelesai = resolveBookCompletionDate(sel.book, {
+        activity,
+        logs,
+        statusSelesai,
+      });
+      const hlm = sel.book.halamanFinal || sel.book.halamanAwal || 0;
+      const validExtras = (itemExtras[sel.itemKey] || []).filter(
+        (e) => e.nominal > 0 && e.keterangan.trim() !== ''
+      );
+
+      if (sel.itemType === 'tagihan_tambahan' && sel.tagihanTambahan) {
+        return {
+          rowKey: sel.itemKey,
+          task,
+          tglSelesai,
+          judul: sel.book.judul,
+          penulis: sel.book.penulis,
+          paket: sel.book.paket,
+          halaman: hlm,
+          nilaiJasa: sel.tagihanTambahan.nominal || 0,
+          isTagihanTambahan: true,
+          keteranganTambahan: sel.tagihanTambahan.keterangan,
+          extraLines: validExtras,
+        };
+      }
+
+      const revData = getEffectiveBookRevisionData(sel.book, sel.itemKey);
+      return {
+        rowKey: sel.itemKey,
+        task,
+        tglSelesai,
+        judul: sel.book.judul,
+        penulis: sel.book.penulis,
+        paket: sel.book.paket,
+        halaman: hlm,
+        nilaiJasa: sel.book.nilaiJasa || 0,
+        revisionLine:
+          revData.fee > 0
+            ? {
+                fee: revData.fee,
+                paidCount: revData.paidCount,
+                description: revData.isSnapshot
+                  ? `${revData.paidCount} revisi berbayar`
+                  : revData.isEdited
+                  ? `${revData.paidCount} revisi melebihi batas gratis (nominal disesuaikan)`
+                  : `${revData.paidCount} revisi melebihi batas gratis × ${formatRupiah(revData.rate)}`,
+              }
+            : null,
+        extraLines: validExtras,
+      };
+    });
+  }, [
+    invoicedItems,
+    taskTypes,
+    defaultTask,
+    activity,
+    logs,
+    statusSelesai,
+    itemExtras,
+    revisionFeeOverrides,
+    revisionInfoByBookKey,
+  ]);
 
   return (
     <div className="space-y-6">
@@ -314,62 +701,136 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                 Faktur Tagihan (Invoice)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Data penagihan, pilihan buku selesai, dan biaya tambahan per buku.
+                Pratinjau draf tidak menyimpan data. Tekan Terbitkan Invoice untuk mencatat nomor resmi.
               </p>
             </div>
           </div>
 
-          {/* Tombol Aksi Cetak & Salin WA */}
-          <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+          {/* Tombol Aksi: Cetak Draf & Terbitkan Invoice */}
+          <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto shrink-0">
             <button
-              onClick={handleCopyWhatsApp}
-              className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors flex items-center gap-1.5"
-            >
-              {copied ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  <span className="text-emerald-600 dark:text-emerald-400">Tersalin!</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Salin Tagihan WA</span>
-                </>
-              )}
-            </button>
-
-            <button
-              onClick={handlePrint}
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all flex items-center gap-2 shadow-sm"
+              type="button"
+              onClick={handlePrintDraft}
+              className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition-all flex items-center gap-2"
             >
               <Printer className="w-4 h-4" />
-              <span>Cetak / Simpan PDF</span>
+              <span>Cetak Draf</span>
             </button>
+
+            {onPublishInvoice && (
+              <button
+                type="button"
+                disabled={
+                  invoicedItems.length === 0 ||
+                  isPublishingInvoice ||
+                  Boolean(duplicateConflict) ||
+                  alreadyBilledSelectedBooks.length > 0
+                }
+                onClick={() => {
+                  void handlePublishOfficialInvoice();
+                }}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition-colors flex items-center gap-1.5 shadow-sm"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{isPublishingInvoice ? 'Menerbitkan...' : 'Terbitkan Invoice'}</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* 1. INFORMASI TAGIHAN & KLIEN (DI ATAS LIST BUKU) */}
+        {/* Banner Sukses Terbit */}
+        {publishedNoticeNo && (
+          <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200 font-semibold">
+              <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                Invoice resmi <strong className="font-mono">{publishedNoticeNo}</strong> berhasil diterbitkan dan dicatat di Riwayat Invoice.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {onGoToRiwayat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPublishedNoticeNo(null);
+                    onGoToRiwayat();
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1"
+                >
+                  <span>Lihat Riwayat</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPublishedNoticeNo(null)}
+                className="p-1 text-emerald-700 dark:text-emerald-300"
+                aria-label="Tutup pemberitahuan"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Banner Error Validasi / Duplikat */}
+        {publishError && (
+          <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{publishError}</span>
+          </div>
+        )}
+
+        {/* 1. INFORMASI TAGIHAN & KLIEN */}
         <div className="space-y-3">
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-blue-600" />
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-              Informasi Tagihan & Klien
+              Informasi Tagihan &amp; Klien
             </h3>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
             {/* Nomor Invoice */}
             <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                Nomor Invoice:
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                  Nomor Invoice:
+                </label>
+                {isManualInvoiceNo && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsManualInvoiceNo(false);
+                      setInvoiceNoInput(autoInvoiceNo);
+                      setPublishError(null);
+                    }}
+                    className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    Pakai urutan ({autoInvoiceNo})
+                  </button>
+                )}
+              </div>
               <input
                 type="text"
-                value={customInvoiceNo}
+                value={invoiceNoInput}
                 placeholder={autoInvoiceNo}
-                onChange={(e) => setCustomInvoiceNo(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-mono font-bold text-slate-900 dark:text-white border-none focus:outline-none focus:ring-2 focus:ring-blue-500"
+                onChange={(e) => {
+                  setIsManualInvoiceNo(true);
+                  setInvoiceNoInput(e.target.value);
+                  setPublishError(null);
+                }}
+                className={`w-full px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-mono font-bold text-slate-900 dark:text-white border focus:outline-none focus:ring-2 ${
+                  duplicateConflict
+                    ? 'border-rose-400 focus:ring-rose-500'
+                    : 'border-transparent focus:ring-blue-500'
+                }`}
               />
+              {duplicateConflict && (
+                <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
+                  {duplicateConflict.detail}
+                </p>
+              )}
             </div>
 
             {/* Tanggal Invoice */}
@@ -380,12 +841,12 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
               <input
                 type="date"
                 value={invoiceDate}
-                onChange={(e) => setInvoiceDate(e.target.value)}
+                onChange={(e) => setInvoiceDate(e.target.value || getTodayIsoDate())}
                 className="w-full px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white border-none focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
 
-            {/* Jatuh Tempo (7 hari / 14 hari / 30 hari) */}
+            {/* Jatuh Tempo */}
             <div>
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                 Jatuh Tempo:
@@ -401,7 +862,7 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
               </select>
             </div>
 
-            {/* Ditagihkan Kepada (Klien) */}
+            {/* Ditagihkan Kepada */}
             <div>
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                 Ditagihkan Kepada (Klien):
@@ -409,13 +870,13 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
               <input
                 type="text"
                 value={recipientName}
-                placeholder={invoicedBooks[0]?.penulis || 'Nama Penulis / Penerbit'}
+                placeholder={invoicedItems[0]?.book.penulis || 'Nama Penulis / Penerbit'}
                 onChange={(e) => setRecipientName(e.target.value)}
                 className="w-full px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white border-none focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
 
-            {/* Alamat Klien (Alamat Kantor) */}
+            {/* Alamat Klien */}
             <div className="sm:col-span-2">
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                 Alamat Klien:
@@ -454,17 +915,16 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
           </div>
         </div>
 
-        {/* 2. LIST BUKU SIAP TAGIH & INPUT BIAYA TAMBAHAN MASUKAN PER BUKU */}
+        {/* 2. LIST ITEM SIAP TAGIH & TAMBAHAN BIAYA PER BUKU */}
         <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
-          {/* Header & Subjudul */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-emerald-500" />
               <label className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                Pilih Buku & Tambahan Biaya Per Buku
+                Pilih Buku / Tagihan Tambahan
               </label>
               <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded-md">
-                {selectedBookIds.length} buku dipilih ({formatRupiah(totalTagihan)})
+                {invoicedItems.length} item dipilih ({formatRupiah(totalTagihan)})
               </span>
             </div>
             <div className="flex items-center gap-2 text-xs">
@@ -481,21 +941,19 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                 onClick={handleDeselectAll}
                 className="text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
               >
-                Reset
+                Kosongkan
               </button>
             </div>
           </div>
 
-          {/* BAR PENCARIAN & FILTER CHIP (MEMUDAHKAN PEMILIHAN BUKU) */}
           <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-            {/* Input Cari */}
             <div className="relative flex-1">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={bookSearchQuery}
                 onChange={(e) => setBookSearchQuery(e.target.value)}
-                placeholder="Cari judul buku, penulis, no (#1)..."
+                placeholder="Cari judul buku, penulis, no (#1), atau tagihan tambahan..."
                 className="w-full pl-8 pr-7 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-900 dark:text-white border-none focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
               {bookSearchQuery && (
@@ -509,19 +967,7 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
               )}
             </div>
 
-            {/* Filter Chips: Semua / Siap Tagih / Terpilih */}
             <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl self-start sm:self-auto shrink-0">
-              <button
-                type="button"
-                onClick={() => setBookFilterStatus('semua')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
-                  bookFilterStatus === 'semua'
-                    ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                }`}
-              >
-                Semua ({finishedBooks.length})
-              </button>
               <button
                 type="button"
                 onClick={() => setBookFilterStatus('siapTagih')}
@@ -531,7 +977,18 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                 }`}
               >
-                Siap Tagih ({readyToBillCount})
+                Siap Tagih ({readyToBillItems.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setBookFilterStatus('semua')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                  bookFilterStatus === 'semua'
+                    ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                }`}
+              >
+                Semua ({selectableItems.length})
               </button>
               <button
                 type="button"
@@ -542,51 +999,61 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
                 }`}
               >
-                Terpilih ({selectedBookIds.length})
+                Terpilih ({invoicedItems.length})
               </button>
             </div>
           </div>
 
-          {/* AREA SCROLL LIST BUKU (DIPENDEKKAN KE max-h-60 AGAR TIDAK MENUMPUK) */}
-          {displayedFinishedBooks.length === 0 ? (
+          {displayedItems.length === 0 ? (
             <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 text-center text-xs text-slate-500 border border-slate-100 dark:border-slate-800 space-y-1.5">
               <p className="font-semibold text-slate-700 dark:text-slate-300">
-                Tidak ada buku yang cocok dengan filter atau pencarian.
+                {bookFilterStatus === 'siapTagih'
+                  ? 'Semua buku selesai sudah memiliki tagihan invoice.'
+                  : 'Tidak ada item yang cocok dengan filter atau pencarian.'}
               </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setBookSearchQuery('');
-                  setBookFilterStatus('semua');
-                }}
-                className="text-blue-600 dark:text-blue-400 font-bold hover:underline"
-              >
-                Reset Filter
-              </button>
+              {bookFilterStatus !== 'semua' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBookSearchQuery('');
+                    setBookFilterStatus('semua');
+                  }}
+                  className="text-blue-600 dark:text-blue-400 font-bold hover:underline"
+                >
+                  Lihat Semua Buku Selesai
+                </button>
+              )}
             </div>
           ) : (
-            <div className="space-y-2 max-h-60 overflow-y-auto p-1.5 border border-slate-200/80 dark:border-slate-800 rounded-2xl bg-slate-50/50 dark:bg-slate-800/20">
-              {displayedFinishedBooks.map((book, idx) => {
-                const isSelected = selectedBookIds.includes(book.no);
-                const isReadyToBill = book.statusBayar === 'Belum Ditagih';
-                const currentTask = taskTypes[book.no] || defaultTask;
-                const bookExtraList = bookExtras[book.no] || [];
-                const bookExtraTotal = bookExtraList.reduce((s, e) => s + (e.nominal || 0), 0);
-                const isExpanded = !!expandedExtras[book.no];
+            <div className="space-y-2 max-h-64 overflow-y-auto p-1.5 border border-slate-200/80 dark:border-slate-800 rounded-2xl bg-slate-50/50 dark:bg-slate-800/20">
+              {displayedItems.map((sel) => {
+                const { book, itemKey, itemType, tagihanTambahan, isReadyToBill } = sel;
+                const isSelected = selectedItemKeys.includes(itemKey);
+                const currentTask = taskTypes[itemKey] || defaultTask;
+                const itemExtraList = itemExtras[itemKey] || [];
+                const itemExtraTotal = itemExtraList.reduce((s, e) => s + (e.nominal || 0), 0);
+                const revData =
+                  itemType === 'book'
+                    ? getEffectiveBookRevisionData(book, itemKey)
+                    : { paidCount: 0, fee: 0, rate: 0, isSnapshot: false, isDeleted: false, isEdited: false, defaultFee: 0 };
+                const baseNominal =
+                  itemType === 'tagihan_tambahan'
+                    ? tagihanTambahan?.nominal || 0
+                    : book.nilaiJasa || 0;
+                const isExpanded = !!expandedExtras[itemKey];
 
                 return (
                   <div
-                    key={`inv-book-${book.no}-${idx}`}
+                    key={itemKey}
                     className={`p-2.5 rounded-xl border text-xs transition-all space-y-2 ${
                       isSelected
                         ? 'bg-white dark:bg-slate-900 border-blue-400 dark:border-blue-700 ring-1 ring-blue-300 dark:ring-blue-900 shadow-xs'
                         : 'bg-white/70 dark:bg-slate-900/70 border-slate-200/80 dark:border-slate-800 hover:border-slate-300'
                     }`}
                   >
-                    {/* Baris Ringkas Buku */}
                     <div className="flex items-center gap-2.5">
                       <div
-                        onClick={() => toggleSelectBook(book.no)}
+                        onClick={() => toggleSelectItem(itemKey)}
                         className="cursor-pointer text-blue-600 shrink-0"
                       >
                         {isSelected ? (
@@ -598,36 +1065,43 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
 
                       <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                         <div className="min-w-0 flex-1 pr-2">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span
-                              onClick={() => toggleSelectBook(book.no)}
+                              onClick={() => toggleSelectItem(itemKey)}
                               className="font-bold text-slate-900 dark:text-white truncate cursor-pointer text-xs"
                             >
                               #{book.no} {book.judul}
                             </span>
-                            {isReadyToBill && (
-                              <span className="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-emerald-100 text-[#1A9E7A] dark:bg-emerald-950 dark:text-emerald-400 shrink-0">
+                            {itemType === 'tagihan_tambahan' && tagihanTambahan ? (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300 shrink-0">
+                                Tagihan tambahan: {tagihanTambahan.keterangan}
+                              </span>
+                            ) : isReadyToBill ? (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-emerald-100 text-[#1A9E7A] dark:bg-emerald-950 dark:text-emerald-400 shrink-0">
                                 Siap Tagih
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 shrink-0">
+                                Sudah ditagih {book.noInvoice ? `(${book.noInvoice})` : `(${book.statusBayar})`}
                               </span>
                             )}
                           </div>
                           <p
-                            onClick={() => toggleSelectBook(book.no)}
+                            onClick={() => toggleSelectItem(itemKey)}
                             className="text-[11px] text-slate-500 truncate cursor-pointer mt-0.5"
                           >
-                            {book.penulis} <span className="opacity-40">·</span> {book.paket} <span className="opacity-40">·</span> {book.halamanFinal || book.halamanAwal} hlm.
+                            {book.penulis} <span className="opacity-40">·</span> {book.paket}{' '}
+                            <span className="opacity-40">·</span> {book.halamanFinal || book.halamanAwal} hlm.
                           </p>
                         </div>
 
-                        {/* Kontrol Task, Biaya Ekstra, dan Nominal */}
                         <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
-                          {/* Task: Layout / Desain */}
                           <select
                             value={currentTask}
                             onChange={(e) =>
                               setTaskTypes({
                                 ...taskTypes,
-                                [book.no]: e.target.value as 'Layout' | 'Desain',
+                                [itemKey]: e.target.value as 'Layout' | 'Desain',
                               })
                             }
                             className="py-0.5 px-1.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-800 dark:text-slate-200 border-none focus:outline-none"
@@ -636,52 +1110,129 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                             <option value="Desain">Desain</option>
                           </select>
 
-                          {/* Tombol Toggle / Tambah Biaya Ekstra */}
                           {isSelected && (
                             <button
                               type="button"
                               onClick={() => {
-                                if (bookExtraList.length === 0) {
-                                  addExtraFeeToBook(book.no);
+                                if (itemExtraList.length === 0) {
+                                  addExtraFeeToItem(itemKey);
                                 } else {
-                                  toggleExpandExtras(book.no);
+                                  toggleExpandExtras(itemKey);
                                 }
                               }}
                               className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors flex items-center gap-1 ${
-                                bookExtraList.length > 0
+                                itemExtraList.length > 0
                                   ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
                                   : 'bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400 hover:bg-blue-50'
                               }`}
                             >
                               <span>
-                                {bookExtraList.length > 0
-                                  ? `+${bookExtraList.length} Ekstra`
+                                {itemExtraList.length > 0
+                                  ? `+${itemExtraList.length} Ekstra`
                                   : '+ Ekstra'}
                               </span>
-                              {bookExtraList.length > 0 && (
-                                isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />
-                              )}
+                              {itemExtraList.length > 0 &&
+                                (isExpanded ? (
+                                  <ChevronUp className="w-3 h-3" />
+                                ) : (
+                                  <ChevronDown className="w-3 h-3" />
+                                ))}
                             </button>
                           )}
 
-                          {/* Nominal Tarif */}
                           <div className="text-right min-w-[85px]">
                             <span className="font-extrabold text-xs text-slate-900 dark:text-white tabular-nums block">
-                              {formatRupiah(book.nilaiJasa + bookExtraTotal)}
+                              {formatRupiah(baseNominal + revData.fee + itemExtraTotal)}
                             </span>
                           </div>
                         </div>
                       </div>
                     </div>
 
-                    {/* DAFTAR BIAYA TAMBAHAN PER BUKU (HANYA DITAMPILKAN JIKA BUKU DIPILIH DAN EXPANDED) */}
-                    {isSelected && bookExtraList.length > 0 && isExpanded && (
+                    {/* BIAYA REVISI TAMBAHAN PER BUKU */}
+                    {isSelected && itemType === 'book' && (revData.paidCount > 0 || revData.fee > 0) && (
+                      <div className="pl-6 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                        {revData.isSnapshot ? (
+                          revData.fee > 0 && (
+                            <div className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/60 text-[11px]">
+                              <span className="font-semibold text-rose-800 dark:text-rose-300">
+                                Biaya revisi tambahan tersimpan ({revData.paidCount} revisi berbayar)
+                              </span>
+                              <span className="font-extrabold text-rose-900 dark:text-rose-200 tabular-nums">
+                                +{formatRupiah(revData.fee)}
+                              </span>
+                            </div>
+                          )
+                        ) : revData.isDeleted ? (
+                          <div className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span>
+                              Biaya revisi tambahan ({revData.paidCount}x) dihapus dari invoice ini
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevisionFeeOverrides((prev) => {
+                                  const next = { ...prev };
+                                  delete next[itemKey];
+                                  return next;
+                                })
+                              }
+                              className="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Pulihkan</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-between gap-2 p-1.5 rounded-lg bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/60">
+                            <span className="text-[11px] font-bold text-rose-800 dark:text-rose-300">
+                              Biaya Revisi Tambahan ({revData.paidCount} revisi berbayar &times;{' '}
+                              {formatRupiah(revData.rate)})
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-[10px] text-slate-400 font-semibold">Rp</span>
+                              <input
+                                type="number"
+                                min={0}
+                                value={revData.fee}
+                                aria-label={`Nominal biaya revisi tambahan buku #${book.no}`}
+                                onChange={(e) => {
+                                  const nextNum = Math.max(0, parseInt(e.target.value, 10) || 0);
+                                  setRevisionFeeOverrides((prev) => ({
+                                    ...prev,
+                                    [itemKey]: { nominal: nextNum, deleted: false },
+                                  }));
+                                }}
+                                className="w-24 px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white border border-rose-200 dark:border-rose-800 text-right focus:outline-none tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRevisionFeeOverrides((prev) => ({
+                                    ...prev,
+                                    [itemKey]: { deleted: true },
+                                  }))
+                                }
+                                className="p-1 text-slate-400 hover:text-rose-600 transition-colors"
+                                title="Hapus biaya revisi tambahan dari invoice ini"
+                                aria-label={`Hapus biaya revisi buku #${book.no}`}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* BIAYA TAMBAHAN PER ITEM */}
+                    {isSelected && itemExtraList.length > 0 && isExpanded && (
                       <div className="pl-6 pt-1.5 border-t border-slate-100 dark:border-slate-800 space-y-1.5 animate-fade-in">
                         <div className="flex items-center justify-between text-[10px] font-bold text-amber-800 dark:text-amber-400">
-                          <span>Biaya Tambahan Buku #{book.no}:</span>
+                          <span>Biaya Tambahan #{book.no}:</span>
                           <button
                             type="button"
-                            onClick={() => addExtraFeeToBook(book.no)}
+                            onClick={() => addExtraFeeToItem(itemKey)}
                             className="text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-0.5"
                           >
                             <Plus className="w-3 h-3" />
@@ -689,7 +1240,7 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                           </button>
                         </div>
 
-                        {bookExtraList.map((extra) => (
+                        {itemExtraList.map((extra) => (
                           <div
                             key={extra.id}
                             className="flex items-center gap-1.5 p-1.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/60"
@@ -699,7 +1250,7 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                               value={extra.keterangan}
                               placeholder="Keterangan (misal: Ongkir revisi fisik dummy)"
                               onChange={(e) =>
-                                updateExtraFeeField(book.no, extra.id, 'keterangan', e.target.value)
+                                updateExtraFeeField(itemKey, extra.id, 'keterangan', e.target.value)
                               }
                               className="flex-1 px-2 py-0.5 rounded bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white border border-amber-200 dark:border-amber-800 focus:outline-none"
                             />
@@ -710,13 +1261,13 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                                 value={extra.nominal || ''}
                                 placeholder="0"
                                 onChange={(e) =>
-                                  updateExtraFeeField(book.no, extra.id, 'nominal', e.target.value)
+                                  updateExtraFeeField(itemKey, extra.id, 'nominal', e.target.value)
                                 }
                                 className="w-24 px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white border border-amber-200 dark:border-amber-800 text-right focus:outline-none"
                               />
                               <button
                                 type="button"
-                                onClick={() => removeExtraFeeFromBook(book.no, extra.id)}
+                                onClick={() => removeExtraFeeFromItem(itemKey, extra.id)}
                                 className="p-1 text-slate-400 hover:text-rose-500 transition-colors"
                                 title="Hapus biaya ekstra ini"
                               >
@@ -736,211 +1287,21 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
       </div>
 
       {/* =========================================================================
-          PREVIEW DOKUMEN PDF INVOICE RESMI UKURAN A4
+          PRATINJAU DOKUMEN DRAF UKURAN A4 (DENGAN WATERMARK "DRAF / CONTOH")
           ========================================================================= */}
-      <div className="printable-report bg-white text-slate-900 rounded-3xl p-6 sm:p-10 shadow-lg border border-slate-200 dark:border-slate-800 mx-auto max-w-4xl font-sans print:shadow-none print:border-none print:rounded-none print:p-0 print:m-0 print:bg-white print:text-slate-900">
-        {/* KOPSURAT: FAKTUR INVOICE tanpa teks Schnell & tagline */}
-        <div className="border-b-2 border-slate-900 pb-5 mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-black tracking-tight text-slate-900 uppercase">
-              FAKTUR INVOICE
-            </h1>
-          </div>
-
-          <div className="text-left sm:text-right">
-            <p className="text-xs font-mono font-bold text-slate-900">
-              No: {activeInvoiceNo}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Tanggal: <strong>{formatDateIndo(invoiceDate)}</strong>
-            </p>
-          </div>
-        </div>
-
-        {/* DITAGIHKAN KEPADA + ALAMAT KANTOR */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6 bg-slate-50 p-4 rounded-xl border border-slate-200">
-          <div>
-            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
-              DITAGIHKAN KEPADA:
-            </span>
-            <p className="text-sm font-extrabold text-slate-900 mt-1">
-              {displayClientName}
-            </p>
-            {recipientAddress ? (
-              <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                {recipientAddress}
-              </p>
-            ) : (
-              <p className="text-xs text-slate-400 italic mt-0.5">
-                (Alamat kantor/klien belum diisi)
-              </p>
-            )}
-          </div>
-
-          <div className="sm:text-right">
-            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
-              STATUS & JATUH TEMPO:
-            </span>
-            <div className="mt-1 flex items-center sm:justify-end gap-2">
-              <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-100 text-amber-800 uppercase">
-                Menunggu Pembayaran
-              </span>
-            </div>
-            <p className="text-xs font-bold text-rose-600 mt-1">
-              Jatuh Tempo: {formatDateIndo(dueDateStr)}
-            </p>
-            <p className="text-[11px] text-slate-500">
-              Masa pelunasan {dueDateDays} hari kalender
-            </p>
-          </div>
-        </div>
-
-        {/* TABEL RINCIAN INVOICE:
-            Kolom: No. - Task - Tgl Selesai - Judul Buku dan Penulis - Paket - Halaman - Nilai Jasa
-            Tambahan Biaya Memanjang dari Task sampai Halaman (colSpan={5}, teks kecil) */}
-        <div className="mb-0">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b-2 border-slate-900 bg-slate-100 text-[11px] font-bold text-slate-700">
-                <th className="py-2.5 px-2 text-center w-8">No.</th>
-                <th className="py-2.5 px-2 text-center w-16">Task</th>
-                <th className="py-2.5 px-2 text-center whitespace-nowrap">Tgl Selesai</th>
-                <th className="py-2.5 px-3">Judul Buku dan Penulis</th>
-                <th className="py-2.5 px-2 text-center">Paket</th>
-                <th className="py-2.5 px-2 text-right whitespace-nowrap">Halaman</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">Nilai Jasa</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {invoicedBooks.map((book, idx) => {
-                const currentTask = taskTypes[book.no] || defaultTask;
-                const bookExtraList = (bookExtras[book.no] || []).filter(
-                  (e) => e.nominal > 0 && e.keterangan.trim() !== ''
-                );
-
-                return (
-                  <React.Fragment key={book.no}>
-                    {/* Baris Utama Buku */}
-                    <tr className="hover:bg-slate-50/50 align-top print-avoid-break">
-                      <td className="py-3 px-2 text-center font-bold text-slate-600">
-                        {idx + 1}
-                      </td>
-                      <td className="py-3 px-2 text-center font-bold text-blue-700">
-                        {currentTask}
-                      </td>
-                      <td className="py-3 px-2 text-center text-slate-600 whitespace-nowrap">
-                        {formatDateIndo(
-                          resolveBookCompletionDate(book, {
-                            activity,
-                            logs,
-                            statusSelesai,
-                          })
-                        )}
-                      </td>
-                      <td className="py-3 px-3">
-                        {/* Judul Buku & Penulis */}
-                        <div className="font-extrabold text-slate-900 text-sm leading-snug">
-                          {book.judul}
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          {book.penulis}
-                        </div>
-                      </td>
-                      <td className="py-3 px-2 text-center">
-                        {/* Langsung nama paket tanpa kata "Paket" */}
-                        <span className="font-semibold text-slate-800 px-2 py-0.5 bg-slate-100 rounded text-[11px]">
-                          {book.paket}
-                        </span>
-                      </td>
-                      <td className="py-3 px-2 text-right tabular-nums text-slate-800 font-semibold whitespace-nowrap">
-                        {book.halamanFinal || book.halamanAwal} hlm.
-                      </td>
-                      <td className="py-3 px-3 text-right tabular-nums whitespace-nowrap">
-                        <span className="font-extrabold text-slate-900 text-sm block">
-                          {formatRupiah(book.nilaiJasa)}
-                        </span>
-                      </td>
-                    </tr>
-
-                    {/* Baris Biaya Tambahan: Memanjang dari kolom Task sampai Halaman (colSpan=5), teks kecil */}
-                    {bookExtraList.map((extra) => (
-                      <tr
-                        key={extra.id}
-                        className="bg-amber-50/70 border-t border-dashed border-amber-200/90 text-slate-700 print-avoid-break"
-                      >
-                        <td className="py-1.5 px-2 text-center text-amber-500 font-mono text-[10px]">
-                          ↳
-                        </td>
-                        <td colSpan={5} className="py-1.5 px-3">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-[9px] font-extrabold uppercase tracking-wider text-amber-800 bg-amber-200/90 px-1.5 py-0.5 rounded">
-                              Tambahan Biaya
-                            </span>
-                            <span className="text-[10px] text-slate-700 font-medium">
-                              {extra.keterangan}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-1.5 px-3 text-right tabular-nums font-bold text-amber-900 text-xs whitespace-nowrap">
-                          +{formatRupiah(extra.nominal)}
-                        </td>
-                      </tr>
-                    ))}
-                  </React.Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-
-        {/* BLOK TOTAL & TERBILANG (SATU KESATUAN, TIDAK TERPOTONG & TIDAK BERULANG) */}
-        <div className="print-avoid-break mb-6">
-          {/* Total Keseluruhan */}
-          <div className="border-t-2 border-slate-900 font-black bg-blue-50/70 text-slate-900 py-3 px-3 flex items-center justify-end gap-4 sm:gap-6 mb-4">
-            <span className="uppercase text-xs text-blue-950 font-black text-right">
-              TOTAL JUMLAH TAGIHAN:
-            </span>
-            <span className="tabular-nums text-base sm:text-lg text-blue-700 font-black whitespace-nowrap text-right">
-              {formatRupiah(totalTagihan)}
-            </span>
-          </div>
-
-          {/* TERBILANG KALIMAT INDONESIA */}
-          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs">
-            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
-              TERBILANG:
-            </span>
-            <p className="font-serif italic font-bold text-slate-800 mt-0.5 text-xs sm:text-sm">
-              # {angkaTerbilang(totalTagihan)} #
-            </p>
-          </div>
-        </div>
-
-        {/* INFORMASI PEMBAYARAN */}
-        <div className="print-avoid-break grid grid-cols-1 sm:grid-cols-2 gap-6 pt-4 border-t border-slate-200 text-xs">
-          {/* Informasi Pembayaran */}
-          <div className="space-y-1.5">
-            <span className="text-xs font-bold text-slate-900 uppercase tracking-wider block">
-              Informasi Pembayaran:
-            </span>
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900">
-                <span className="flex items-center gap-1.5 text-slate-700">
-                  <CreditCard className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                  <span>Bank Transfer: BCA</span>
-                </span>
-                {/* HIGHLIGHT NOMOR REKENING */}
-                <mark className="px-2.5 py-0.5 rounded-md bg-amber-200/95 text-amber-950 font-mono font-black text-xs sm:text-sm tracking-wider border border-amber-300 shadow-2xs">
-                  604 - 203 - 5544
-                </mark>
-              </div>
-              <p className="text-xs text-slate-700">
-                Atas Nama: <strong className="font-bold text-slate-900">Achmad Fazri Ramadhani</strong>
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
+      <InvoicePrintableSheet
+        noInvoice={activeInvoiceNo}
+        tglInvoice={invoiceDate}
+        dueDate={dueDateStr}
+        dueDateDays={dueDateDays}
+        clientName={displayClientName}
+        clientAddress={recipientAddress}
+        statusLabel="Pratinjau Draf"
+        statusTone="amber"
+        isDraft={true}
+        rows={printableRows}
+        totalTagihan={totalTagihan}
+      />
     </div>
   );
 };

@@ -23,7 +23,7 @@ interface LogFormModalProps {
     isi: string;
     jenis: LogJenisType;
     status: LogStatusType;
-  }) => Promise<void> | void;
+  }) => Promise<boolean | void> | boolean | void;
 }
 
 export const LogFormModal: React.FC<LogFormModalProps> = ({
@@ -89,7 +89,7 @@ export const LogFormModal: React.FC<LogFormModalProps> = ({
     if (!isi.trim() || !matchedBook?.id || isSaving) return;
     setIsSaving(true);
     try {
-      await onSubmit({
+      const result = await onSubmit({
         ...(editingLog?.id ? { id: editingLog.id } : {}),
         bookId: matchedBook.id,
         bookNo: matchedBook.no,
@@ -99,7 +99,9 @@ export const LogFormModal: React.FC<LogFormModalProps> = ({
         jenis,
         status,
       });
-      onClose();
+      if (result !== false) {
+        onClose();
+      }
     } finally {
       setIsSaving(false);
     }

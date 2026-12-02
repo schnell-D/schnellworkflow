@@ -3,8 +3,9 @@
  * Tidak menyimpan token, API key rahasia, atau data pribadi (nama/email/foto) di localStorage.
  */
 
-import { RevisionNote } from '../types';
+import { RevisionNote, RevisionSettings } from '../types';
 import { saveUserCloudData, SyncedUserData } from '../services/firebase';
+import { normalizeRevisionSettings } from './revisionHelpers';
 
 /**
  * Membaca nilai dari localStorage secara aman dengan try/catch
@@ -177,6 +178,21 @@ export function setUserPackageRates(uid: string, rates: PackageRates): void {
   }
 }
 
+export function getUserRevisionSettings(uid: string): RevisionSettings {
+  const raw = getUserItem<RevisionSettings | null>(uid, 'schnell_revision_settings', null);
+  return normalizeRevisionSettings(raw);
+}
+
+export function setUserRevisionSettings(uid: string, settings: RevisionSettings): void {
+  const normalized = normalizeRevisionSettings(settings);
+  setUserItem<RevisionSettings>(uid, 'schnell_revision_settings', normalized);
+  if (uid) {
+    saveUserCloudData(uid, { revisionSettings: normalized }).catch((err) =>
+      console.warn('Gagal sinkron revisionSettings ke Firestore:', err)
+    );
+  }
+}
+
 /**
  * Menerapkan pengaturan cloud Firestore ke cache preferensi lokal
  */
@@ -187,6 +203,13 @@ export function applyCloudUserData(uid: string, data: SyncedUserData): void {
   }
   if (data.packageRates !== undefined && data.packageRates !== null) {
     setUserItem<PackageRates>(uid, 'schnell_package_rates', data.packageRates);
+  }
+  if (data.revisionSettings !== undefined && data.revisionSettings !== null) {
+    setUserItem<RevisionSettings>(
+      uid,
+      'schnell_revision_settings',
+      normalizeRevisionSettings(data.revisionSettings)
+    );
   }
   if (data.dummyStatuses) {
     setUserItem<Record<number, string>>(uid, 'schnell_all_dummy_statuses', data.dummyStatuses);

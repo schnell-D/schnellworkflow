@@ -21,6 +21,9 @@ import {
   Zap,
   HelpCircle,
   Wallet,
+  Minus,
+  Plus,
+  RotateCcw,
 } from 'lucide-react';
 import {
   ActivityEntry,
@@ -28,6 +31,7 @@ import {
   BookLog,
   LogJenisType,
   LogStatusType,
+  RevisionSettings,
   StatusProgresType,
   StatusBayarType,
   StatusIsbnType,
@@ -67,10 +71,21 @@ import {
 } from '../config/masterData';
 import { sortLogsLatestFirst } from '../utils/logHelpers';
 import {
+  getFinalCycleBadgeNumber,
   isBookCompletedStatus,
   resolveBookCompletionDate,
 } from '../utils/invoiceHistoryHelpers';
+import {
+  DEFAULT_REVISION_SETTINGS,
+  RevisionExceedWarning,
+  computeBookRevisionInfo,
+  getRevisionExceedWarningForCreate,
+  getRevisionExceedWarningForEdit,
+} from '../utils/revisionHelpers';
 import { LogFormModal } from './LogFormModal';
+import { RevisionChip } from './RevisionChip';
+import { RevisionLimitConfirmModal } from './RevisionLimitConfirmModal';
+import { ReopenBookModal, ReopenBookPayload } from './ReopenBookModal';
 
 export type DetailTabType = 'progres' | 'naskah' | 'produksi' | 'catatan';
 
@@ -81,6 +96,7 @@ interface BookDetailPageProps {
   customStatuses?: string[];
   statusGroupOverrides?: Record<string, StatusGroupKey>;
   statusSelesai?: string;
+  revisionSettings?: RevisionSettings;
   isLoading?: boolean;
   initialTab?: DetailTabType;
   onTabChange?: (tab: DetailTabType) => void;
@@ -101,6 +117,14 @@ interface BookDetailPageProps {
   onToggleBookLogStatus?: (log: BookLog) => Promise<void>;
   onDeleteBookLog?: (log: BookLog) => Promise<boolean>;
   onMarkAllBookLogsDone?: (logIds: string[]) => Promise<void>;
+  onReopenBook?: (
+    book: BookJob,
+    payload: ReopenBookPayload
+  ) => Promise<boolean> | boolean | Promise<void> | void;
+  onAddTagihanTambahan?: (
+    book: BookJob,
+    payload: { nominal: number; keterangan: string }
+  ) => Promise<boolean>;
   currentUid?: string;
 }
 
@@ -118,6 +142,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
   customStatuses = [],
   statusGroupOverrides = {},
   statusSelesai = DEFAULT_STATUS_SELESAI,
+  revisionSettings = DEFAULT_REVISION_SETTINGS,
   isLoading = false,
   initialTab = 'progres',
   onTabChange,
@@ -130,6 +155,8 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
   onToggleBookLogStatus,
   onDeleteBookLog,
   onMarkAllBookLogsDone,
+  onReopenBook,
+  onAddTagihanTambahan,
   currentUid = '',
 }) => {
   const headerRef = useRef<HTMLElement>(null);
@@ -267,6 +294,16 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
   const [saveErrorText, setSaveErrorText] = useState<string | null>(null);
   const [isDeletingBook, setIsDeletingBook] = useState(false);
   const [isSavingTglSelesai, setIsSavingTglSelesai] = useState(false);
+  const [isSavingRevisiAdjustment, setIsSavingRevisiAdjustment] = useState(false);
+  const [isReopenModalOpen, setIsReopenModalOpen] = useState(false);
+  const [isExtraBillingFormOpen, setIsExtraBillingFormOpen] = useState(false);
+  const [extraNominalInput, setExtraNominalInput] = useState<string>('0');
+  const [extraKeteranganInput, setExtraKeteranganInput] = useState<string>('Koreksi pasca-final');
+  const [isSavingExtraBilling, setIsSavingExtraBilling] = useState<boolean>(false);
+  const [revisionConfirmState, setRevisionConfirmState] = useState<{
+    warning: RevisionExceedWarning;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
 
   const availableStatuses = useMemo(
     () => buildCombinedStatusList(customStatuses),
@@ -373,6 +410,10 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       setIsEditingHalaman(false);
       setConfirmDeleteBook(false);
       setShowUnsavedDialog(false);
+      setIsReopenModalOpen(false);
+      setIsExtraBillingFormOpen(false);
+      setExtraNominalInput('0');
+      setExtraKeteranganInput('Koreksi pasca-final');
       setSaveState('idle');
       setSaveErrorText(null);
     }
@@ -496,6 +537,84 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       statusSelesai,
     });
   }, [book, activity, bookLogs, statusSelesai]);
+
+  const revisionInfo = useMemo(() => {
+    if (!book) return null;
+    return computeBookRevisionInfo(
+      { ...book, paket: draftPaket },
+      bookLogs,
+      revisionSettings
+    );
+  }, [book, draftPaket, bookLogs, revisionSettings]);
+
+  const finalCycleBadge = useMemo(() => {
+    if (!book) return null;
+    return getFinalCycleBadgeNumber(
+      { ...book, statusProgres: draftStatusProgres },
+      statusSelesai
+    );
+  }, [book, draftStatusProgres, statusSelesai]);
+
+  const canReopenBook = Boolean(
+    book &&
+      onReopenBook &&
+      (isBookCompletedStatus(draftStatusProgres, statusSelesai) ||
+        resolveStatusGroup(draftStatusProgres, statusGroupOverrides) === 'finish')
+  );
+
+  const hasExistingBookInvoice = Boolean(
+    book && (book.noInvoice || book.statusBayar !== 'Belum Ditagih')
+  );
+
+  const handleOpenExtraBillingForm = () => {
+    const defaultNominal =
+      revisionInfo && revisionInfo.totalRevisi > revisionInfo.batasGratis
+        ? revisionInfo.biayaPerRevisi
+        : 0;
+    setExtraNominalInput(String(defaultNominal));
+    setExtraKeteranganInput('Koreksi pasca-final');
+    setIsExtraBillingFormOpen(true);
+  };
+
+  const handleSubmitExtraBilling = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!book || !onAddTagihanTambahan || isSavingExtraBilling) return;
+    const nominal = Math.max(0, parseInt(extraNominalInput.replace(/[^0-9]/g, ''), 10) || 0);
+    const keterangan = extraKeteranganInput.trim() || 'Koreksi pasca-final';
+    setIsSavingExtraBilling(true);
+    const ok = await onAddTagihanTambahan(book, { nominal, keterangan });
+    setIsSavingExtraBilling(false);
+    if (ok) {
+      setIsExtraBillingFormOpen(false);
+    }
+  };
+
+  const requestRevisionExceedConfirm = (
+    warning: RevisionExceedWarning | null
+  ): Promise<boolean> => {
+    if (!warning) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      setRevisionConfirmState({ warning, resolve });
+    });
+  };
+
+  const handleAdjustRevisi = async (delta: number) => {
+    if (!book || !revisionInfo || isSavingRevisiAdjustment) return;
+    const nextAdjustment = revisionInfo.penyesuaian + delta;
+    if (revisionInfo.autoCount + nextAdjustment < 0) return;
+
+    setIsSavingRevisiAdjustment(true);
+    setSaveState('saving');
+    setSaveErrorText(null);
+    const ok = await onUpdateBook(book, { revisiPenyesuaian: nextAdjustment });
+    setIsSavingRevisiAdjustment(false);
+    if (ok) {
+      setSaveState('saved');
+    } else {
+      setSaveState('error');
+      setSaveErrorText('Gagal menyimpan penyesuaian hitungan revisi ke Firestore.');
+    }
+  };
 
   const timelineStages = useMemo(() => {
     const isSelesai = draftStatusProgres === 'Selesai';
@@ -770,6 +889,15 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       noInvoice: draftNoInvoice.trim() || null,
       tglInvoice: draftTglInvoice.trim() || null,
     };
+    if (
+      book.statusBayar === 'Belum Ditagih' &&
+      book.biayaRevisiSnapshot === undefined &&
+      revisionInfo
+    ) {
+      updates.revisiBerbayarSnapshot = revisionInfo.paidRevisionsCount;
+      updates.biayaRevisiSnapshot = revisionInfo.computedExtraFee;
+      updates.tarifRevisiSnapshot = revisionInfo.biayaPerRevisi;
+    }
 
     const ok = await onUpdateBook(book, updates);
     setIsSavingPayment(false);
@@ -795,6 +923,15 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     const parsed = parseKodeCatatan(quickLogInput);
     if (!parsed.isi) return;
 
+    const warning = getRevisionExceedWarningForCreate(
+      { ...book, paket: draftPaket },
+      bookLogs,
+      { jenis: parsed.jenis, dari: parsed.dari },
+      revisionSettings
+    );
+    const confirmed = await requestRevisionExceedConfirm(warning);
+    if (!confirmed) return;
+
     setIsQuickSubmitting(true);
     try {
       await onCreateBookLog({
@@ -817,6 +954,15 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     if (!book || !logIsi.trim() || !onCreateBookLog) return;
     const resolvedDari =
       logDariChip === '__custom__' ? logDariCustom.trim() : logDariChip;
+
+    const warning = getRevisionExceedWarningForCreate(
+      { ...book, paket: draftPaket },
+      bookLogs,
+      { jenis: logJenis, dari: resolvedDari },
+      revisionSettings
+    );
+    const confirmed = await requestRevisionExceedConfirm(warning);
+    if (!confirmed) return;
 
     setIsSubmittingLog(true);
     try {
@@ -888,6 +1034,17 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       !book.tglSelesai
     ) {
       updates.tglSelesai = today;
+    }
+
+    if (
+      book.statusBayar === 'Belum Ditagih' &&
+      draftStatusBayar !== 'Belum Ditagih' &&
+      book.biayaRevisiSnapshot === undefined &&
+      revisionInfo
+    ) {
+      updates.revisiBerbayarSnapshot = revisionInfo.paidRevisionsCount;
+      updates.biayaRevisiSnapshot = revisionInfo.computedExtraFee;
+      updates.tarifRevisiSnapshot = revisionInfo.biayaPerRevisi;
     }
 
     const ok = await onUpdateBook(book, updates);
@@ -1111,6 +1268,27 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
                   <span>Stuck</span>
                 </span>
               )}
+
+              {revisionInfo && (
+                <div className="shrink-0">
+                  <RevisionChip
+                    totalRevisi={revisionInfo.totalRevisi}
+                    batasGratis={revisionInfo.batasGratis}
+                  />
+                </div>
+              )}
+
+              {draftStatusProgres === 'Koreksi Pasca-Final' && (
+                <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300 border border-orange-200 dark:border-orange-800 whitespace-nowrap shrink-0">
+                  Koreksi pasca-final
+                </span>
+              )}
+
+              {finalCycleBadge !== null && (
+                <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap shrink-0">
+                  Final ke-{finalCycleBadge}
+                </span>
+              )}
             </div>
           </div>
         </header>
@@ -1169,6 +1347,19 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
                   </div>
                 </div>
               )}
+
+              {canReopenBook && (
+                <div className="mt-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setIsReopenModalOpen(true)}
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-950/70 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>Buka Kembali (ada koreksi)</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Lama di Status Ini */}
@@ -1197,6 +1388,57 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
               </span>
             </div>
           </div>
+
+          {/* Penyesuaian Manual Hitungan Revisi (+/-) */}
+          {revisionInfo && (
+            <div className="px-4 sm:px-6 py-2.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 bg-white/60 dark:bg-slate-900/40">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                  Hitungan Revisi:
+                </span>
+                <RevisionChip
+                  totalRevisi={revisionInfo.totalRevisi}
+                  batasGratis={revisionInfo.batasGratis}
+                />
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Otomatis {revisionInfo.autoCount} · Penyesuaian manual:{' '}
+                  <strong className="tabular-nums text-slate-700 dark:text-slate-200">
+                    {revisionInfo.penyesuaian > 0
+                      ? `+${revisionInfo.penyesuaian}`
+                      : revisionInfo.penyesuaian}
+                  </strong>
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={isSavingRevisiAdjustment || revisionInfo.totalRevisi <= 0}
+                  onClick={() => {
+                    void handleAdjustRevisi(-1);
+                  }}
+                  aria-label="Kurangi hitungan revisi"
+                  className="min-w-[36px] min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="min-w-[44px] text-center text-xs font-extrabold tabular-nums text-slate-800 dark:text-slate-100">
+                  {revisionInfo.totalRevisi}
+                </span>
+                <button
+                  type="button"
+                  disabled={isSavingRevisiAdjustment}
+                  onClick={() => {
+                    void handleAdjustRevisi(1);
+                  }}
+                  aria-label="Tambah hitungan revisi"
+                  className="min-w-[36px] min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* =================================================================
@@ -1607,6 +1849,46 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
                   </div>
                 </div>
               </section>
+
+              {/* Seksi Riwayat Final (jika buku pernah dibuka kembali & diselesaikan ulang) */}
+              {book.riwayatFinal && book.riwayatFinal.length > 0 && (
+                <section className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <History className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+                      <span>Riwayat Final</span>
+                    </h2>
+                    {finalCycleBadge !== null && (
+                      <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                        Final ke-{finalCycleBadge}
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    {book.riwayatFinal.map((entry) => (
+                      <div
+                        key={`final-cycle-${entry.finalKe}`}
+                        className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            Final ke-{entry.finalKe}
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400 font-medium">
+                            Selesai: {entry.tglSelesai ? formatDateIndo(entry.tglSelesai) : '-'}
+                          </span>
+                        </div>
+                        {entry.tglDibukaKembali && (
+                          <div className="text-[11px] text-orange-700 dark:text-orange-300 leading-relaxed">
+                            Dibuka kembali: <strong>{formatDateIndo(entry.tglDibukaKembali)}</strong>
+                            {entry.dari ? ` (${entry.dari})` : ''} — {entry.alasan || '-'}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
             </div>
           )}
 
@@ -2347,6 +2629,154 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
                     />
                   </div>
                 </div>
+
+                {revisionInfo && (revisionInfo.effectiveExtraFee > 0 || revisionInfo.paidRevisionsCount > 0) && (
+                  <div className="p-3 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="space-y-0.5">
+                      <span className="font-bold text-rose-800 dark:text-rose-300 block">
+                        {revisionInfo.hasInvoiceSnapshot
+                          ? 'Biaya Revisi Tambahan (Tersimpan di Invoice)'
+                          : 'Estimasi Biaya Revisi Tambahan'}
+                      </span>
+                      <span className="text-[11px] text-rose-700/80 dark:text-rose-300/80 block">
+                        {revisionInfo.hasInvoiceSnapshot
+                          ? `${revisionInfo.effectivePaidCount} revisi berbayar`
+                          : `${revisionInfo.paidRevisionsCount} revisi melebihi batas gratis (${revisionInfo.batasGratis}) × ${formatRupiah(revisionInfo.biayaPerRevisi)}`}
+                      </span>
+                    </div>
+                    <span className="text-sm font-extrabold text-rose-700 dark:text-rose-300 tabular-nums">
+                      +{formatRupiah(revisionInfo.hasInvoiceSnapshot ? revisionInfo.effectiveExtraFee : revisionInfo.computedExtraFee)}
+                    </span>
+                  </div>
+                )}
+
+                {(hasExistingBookInvoice || (book.tagihanTambahan && book.tagihanTambahan.length > 0)) && (
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block">
+                          Tagihan Tambahan (Koreksi Pasca-Final)
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                          Invoice awal buku ini tetap dipertahankan; biaya koreksi baru dicatat sebagai tagihan tambahan terpisah.
+                        </span>
+                      </div>
+                      {hasExistingBookInvoice && onAddTagihanTambahan && !isExtraBillingFormOpen && (
+                        <button
+                          type="button"
+                          onClick={handleOpenExtraBillingForm}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Tambah Tagihan Tambahan</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {isExtraBillingFormOpen && (
+                      <form
+                        onSubmit={handleSubmitExtraBilling}
+                        className="p-3.5 rounded-xl bg-orange-50/70 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-900 space-y-3"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label
+                              htmlFor="extra-billing-nominal"
+                              className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1"
+                            >
+                              Nominal Tambahan (Rp)
+                            </label>
+                            <input
+                              id="extra-billing-nominal"
+                              type="text"
+                              inputMode="numeric"
+                              value={extraNominalInput}
+                              onChange={(e) =>
+                                setExtraNominalInput(e.target.value.replace(/[^0-9]/g, ''))
+                              }
+                              className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-orange-200 dark:border-orange-800 text-base sm:text-xs font-bold text-slate-900 dark:text-white tabular-nums"
+                            />
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block tabular-nums">
+                              {formatRupiah(
+                                parseInt(extraNominalInput.replace(/[^0-9]/g, ''), 10) || 0
+                              )}
+                            </span>
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="extra-billing-ket"
+                              className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1"
+                            >
+                              Keterangan
+                            </label>
+                            <input
+                              id="extra-billing-ket"
+                              type="text"
+                              value={extraKeteranganInput}
+                              onChange={(e) => setExtraKeteranganInput(e.target.value)}
+                              placeholder="Koreksi pasca-final"
+                              className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-orange-200 dark:border-orange-800 text-base sm:text-xs font-semibold text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={isSavingExtraBilling}
+                            onClick={() => setIsExtraBillingFormOpen(false)}
+                            className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={isSavingExtraBilling}
+                            className="min-h-[36px] px-4 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold"
+                          >
+                            {isSavingExtraBilling ? 'Menyimpan...' : 'Simpan Tagihan Tambahan'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {book.tagihanTambahan && book.tagihanTambahan.length > 0 && (
+                      <div className="space-y-1.5">
+                        {book.tagihanTambahan.map((item) => (
+                          <div
+                            key={item.id}
+                            className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-bold text-slate-800 dark:text-slate-100 block">
+                                {item.keterangan}
+                              </span>
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {formatDateIndo(item.tanggal)}
+                                {item.noInvoice ? ` · Inv: ${item.noInvoice}` : ''}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-extrabold text-slate-900 dark:text-white tabular-nums">
+                                {formatRupiah(item.nominal)}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                  item.status === 'Lunas'
+                                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : item.status === 'Belum Dibayar'
+                                    ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                    : 'bg-slate-200/80 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                {item.status}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </section>
 
               {/* Seksi Layout Awal & Tanggal Terima Naskah */}
@@ -2996,6 +3426,21 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
           initialBookId={book.id}
           editingLog={editingLogModal}
           onSubmit={async (data) => {
+            const warning = getRevisionExceedWarningForEdit(
+              { ...book, paket: draftPaket },
+              bookLogs,
+              editingLogModal,
+              {
+                bookId: data.bookId,
+                bookNo: data.bookNo,
+                jenis: data.jenis,
+                dari: data.dari,
+              },
+              revisionSettings
+            );
+            const confirmed = await requestRevisionExceedConfirm(warning);
+            if (!confirmed) return false;
+
             await onUpdateBookLog(editingLogModal, {
               bookId: data.bookId,
               bookNo: data.bookNo,
@@ -3005,7 +3450,33 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
               jenis: data.jenis,
               status: data.status,
             });
+            return true;
           }}
+        />
+      )}
+
+      {/* Dialog Konfirmasi Batas Revisi Gratis Terlampaui */}
+      <RevisionLimitConfirmModal
+        warning={revisionConfirmState?.warning || null}
+        isSubmitting={isQuickSubmitting || isSubmittingLog}
+        onCancel={() => {
+          const current = revisionConfirmState;
+          setRevisionConfirmState(null);
+          current?.resolve(false);
+        }}
+        onConfirm={() => {
+          const current = revisionConfirmState;
+          setRevisionConfirmState(null);
+          current?.resolve(true);
+        }}
+      />
+
+      {book && onReopenBook && (
+        <ReopenBookModal
+          book={book}
+          isOpen={isReopenModalOpen}
+          onClose={() => setIsReopenModalOpen(false)}
+          onConfirm={(payload) => onReopenBook(book, payload)}
         />
       )}
     </div>
