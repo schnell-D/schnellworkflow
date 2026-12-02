@@ -10,12 +10,17 @@ export interface AppVersionEntry {
  * - "Besar:" menaikkan angka depan dan mereset angka belakang ke 0 (mis. 1.0 -> 2.0)
  * - "Kecil:" menaikkan angka belakang saja (mis. 1.0 -> 1.1 -> 1.2)
  */
-export const APP_VERSION = '4.1';
+export const APP_VERSION = '4.2';
 
 /**
  * Riwayat versi aplikasi (diurutkan dari terbaru ke terlama).
  */
 export const APP_VERSION_HISTORY: readonly AppVersionEntry[] = [
+  {
+    version: '4.2',
+    date: '2 Des 2026',
+    description: 'Samakan hitungan bulanan Dashboard dan Keuangan lewat satu fungsi bersama, tambah keterangan basis tanggal per kartu Dashboard, dan tambah pengingat invoice tanpa tanggal invoice',
+  },
   {
     version: '4.1',
     date: '2 Des 2026',

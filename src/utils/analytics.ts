@@ -1,5 +1,23 @@
-import { BookJob, StatusProgresType, PaketType } from '../types';
+import { BookJob, InvoiceRecord, StatusProgresType, PaketType } from '../types';
 import { computeDaysInStatus } from './bookHelpers';
+import {
+  CompletionDateResolveOptions,
+  buildInvoiceHistorySections,
+  isBookCompletedStatus,
+  resolveBookCompletionDate,
+} from './invoiceHistoryHelpers';
+import {
+  computeSharedMonthlyMetrics,
+  getBookMasukMonthKey,
+  getBookSelesaiMonthKey,
+  getInvoiceDibayarMonthKey,
+  getIsoMonthKey,
+} from './monthlyMetrics';
+
+export interface SharedAnalyticsOptions extends CompletionDateResolveOptions {
+  invoices?: InvoiceRecord[];
+  legacyInvoiceTglKirim?: Record<string, string>;
+}
 
 export interface MonthOption {
   key: string; // e.g. "2026-10" or "all"
@@ -35,30 +53,43 @@ export const AVAILABLE_MONTHS: MonthOption[] = [
 ];
 
 /**
- * Menggabungkan daftar bulan bawaan dengan bulan lain yang muncul di data buku pengguna
+ * Menggabungkan daftar bulan bawaan dengan bulan lain yang muncul di data buku maupun invoice
  */
-export function getAvailableMonths(books: BookJob[]): MonthOption[] {
+export function getAvailableMonths(
+  books: BookJob[],
+  options?: SharedAnalyticsOptions
+): MonthOption[] {
   const monthMap = new Map<string, MonthOption>();
   AVAILABLE_MONTHS.forEach((m) => monthMap.set(m.key, m));
 
+  const addDate = (rawDate: string | null | undefined) => {
+    const key = getIsoMonthKey(rawDate);
+    if (!key || monthMap.has(key)) return;
+    const year = parseInt(key.substring(0, 4), 10);
+    const month = parseInt(key.substring(5, 7), 10);
+    if (year >= 2000 && month >= 1 && month <= 12) {
+      monthMap.set(key, {
+        key,
+        label: `${MONTH_NAMES_FULL[month - 1]} ${year}`,
+        year,
+        month,
+      });
+    }
+  };
+
   books.forEach((b) => {
-    [b.tglTerima, b.tglSelesaiLayout, b.tglInvoice, b.tglDibayar].forEach((dt) => {
-      if (dt && /^\d{4}-\d{2}/.test(dt)) {
-        const key = dt.substring(0, 7);
-        if (!monthMap.has(key)) {
-          const year = parseInt(key.substring(0, 4), 10);
-          const month = parseInt(key.substring(5, 7), 10);
-          if (year >= 2000 && month >= 1 && month <= 12) {
-            monthMap.set(key, {
-              key,
-              label: `${MONTH_NAMES_FULL[month - 1]} ${year}`,
-              year,
-              month,
-            });
-          }
-        }
-      }
-    });
+    [
+      b.tglTerima,
+      resolveBookCompletionDate(b, options),
+      b.tglSelesaiLayout,
+      b.tglInvoice,
+      b.tglDibayar,
+    ].forEach(addDate);
+  });
+
+  options?.invoices?.forEach((inv) => {
+    addDate(inv.tglInvoice);
+    addDate(inv.tglKirim);
   });
 
   return Array.from(monthMap.values()).sort((a, b) => a.key.localeCompare(b.key));
@@ -67,13 +98,17 @@ export function getAvailableMonths(books: BookJob[]): MonthOption[] {
 /**
  * Mengambil buku yang relevan dengan bulan yang dipilih.
  * Jika 'all', semua buku dikembalikan.
- * Jika bulan spesifik, buku yang diterima pada bulan tersebut atau diselesaikan pada bulan tersebut.
+ * Jika bulan spesifik, buku yang masuk pada bulan tersebut atau selesai (Tgl Selesai) pada bulan tersebut.
  */
-export function filterBooksByMonth(books: BookJob[], monthKey: string): BookJob[] {
+export function filterBooksByMonth(
+  books: BookJob[],
+  monthKey: string,
+  options?: CompletionDateResolveOptions
+): BookJob[] {
   if (monthKey === 'all') return books;
   return books.filter((b) => {
-    const terimaMonth = b.tglTerima?.substring(0, 7);
-    const selesaiMonth = b.tglSelesaiLayout ? b.tglSelesaiLayout.substring(0, 7) : null;
+    const terimaMonth = getBookMasukMonthKey(b);
+    const selesaiMonth = getBookSelesaiMonthKey(b, options);
     return terimaMonth === monthKey || selesaiMonth === monthKey;
   });
 }
@@ -84,15 +119,19 @@ export interface DashboardMetrics {
   masihAktif: number;
   masihAktifDelta: number | null;
   ditagihNominal: number;
+  ditagihInvoiceCount: number;
   ditagihDelta: number | null;
   dibayarNominal: number;
+  dibayarInvoiceCount: number;
   dibayarDelta: number | null;
+  belumDitagihCount: number;
   belumDitagihNominal: number;
   belumDitagihDelta: number | null;
   siapDitagihCount: number;
   siapDitagihNominal: number;
   siapDitagihDelta: number | null;
   selesaiCount: number;
+  missingInvoiceDateCount: number;
 }
 
 /**
@@ -107,83 +146,50 @@ function calcDelta(current: number, previous: number): number | null {
 }
 
 /**
- * Menghitung 6 metrik utama untuk bulan yang dipilih dan membandingkannya dengan bulan sebelumnya
+ * Menghitung 6 metrik utama untuk bulan yang dipilih menggunakan fungsi bersama computeSharedMonthlyMetrics
  */
-export function computeDashboardMetrics(allBooks: BookJob[], currentMonthKey: string): DashboardMetrics {
+export function computeDashboardMetrics(
+  allBooks: BookJob[],
+  currentMonthKey: string,
+  options?: SharedAnalyticsOptions
+): DashboardMetrics {
   const isAll = currentMonthKey === 'all';
-  
-  // Hitung metrik periode saat ini
-  let currentIncoming: BookJob[];
-  let currentFinished: BookJob[];
-  let currentActive: BookJob[];
-  let relevantBooks: BookJob[];
+  const completionOptions: CompletionDateResolveOptions = {
+    activity: options?.activity,
+    logs: options?.logs,
+    statusSelesai: options?.statusSelesai,
+  };
 
-  if (isAll) {
-    relevantBooks = allBooks;
-    currentIncoming = allBooks;
-    currentFinished = allBooks.filter((b) => b.statusProgres === 'Selesai');
-    currentActive = allBooks.filter((b) => b.statusProgres !== 'Selesai');
-  } else {
-    relevantBooks = allBooks.filter((b) => {
-      const tMonth = b.tglTerima?.substring(0, 7);
-      const sMonth = b.tglSelesaiLayout?.substring(0, 7);
-      const iMonth = b.tglInvoice?.substring(0, 7);
-      return tMonth === currentMonthKey || sMonth === currentMonthKey || iMonth === currentMonthKey;
-    });
+  const shared = computeSharedMonthlyMetrics({
+    books: allBooks,
+    invoices: options?.invoices,
+    legacyInvoiceTglKirim: options?.legacyInvoiceTglKirim,
+    selectedMonth: currentMonthKey,
+    completionOptions,
+  });
 
-    currentIncoming = allBooks.filter((b) => b.tglTerima?.substring(0, 7) === currentMonthKey);
-    currentFinished = allBooks.filter((b) => b.tglSelesaiLayout?.substring(0, 7) === currentMonthKey);
-    currentActive = allBooks.filter((b) => {
-      // Masih aktif di bulan ini (diterima sebelum atau pada bulan ini, dan belum selesai sebelum bulan ini)
-      const tMonth = b.tglTerima?.substring(0, 7);
-      if (!tMonth || tMonth > currentMonthKey) return false;
-      if (b.statusProgres === 'Selesai') {
-        const sMonth = b.tglSelesaiLayout?.substring(0, 7) || '';
-        return sMonth >= currentMonthKey;
-      }
-      return true;
-    });
-  }
+  // Buku Masuk (berdasarkan tanggal naskah masuk / tglTerima)
+  const bukuMasuk = shared.bukuMasukCount;
 
-  // Buku Masuk
-  const bukuMasuk = isAll ? allBooks.length : currentIncoming.length;
-
-  // Masih Aktif
-  const masihAktif = isAll 
-    ? allBooks.filter((b) => b.statusProgres !== 'Selesai').length 
+  // Masih Aktif (status belum Selesai/Finish, diterima s.d. bulan terpilih)
+  const masihAktif = isAll
+    ? allBooks.filter((b) => !isBookCompletedStatus(b.statusProgres, options?.statusSelesai)).length
     : allBooks.filter((b) => {
-        const tMonth = b.tglTerima?.substring(0, 7);
-        return b.statusProgres !== 'Selesai' && !!tMonth && tMonth <= currentMonthKey;
+        const tMonth = getBookMasukMonthKey(b);
+        return (
+          !isBookCompletedStatus(b.statusProgres, options?.statusSelesai) &&
+          !!tMonth &&
+          tMonth <= currentMonthKey
+        );
       }).length;
 
-  // Ditagih (Status 'Belum Dibayar' atau 'Lunas')
-  const ditagihNominal = relevantBooks
-    .filter((b) => b.statusBayar === 'Belum Dibayar' || b.statusBayar === 'Lunas')
-    .reduce((sum, b) => sum + b.nilaiJasa, 0);
-
-  // Dibayar (Status 'Lunas')
-  const dibayarNominal = isAll
-    ? allBooks.filter((b) => b.statusBayar === 'Lunas').reduce((sum, b) => sum + b.nilaiJasa, 0)
-    : allBooks
-        .filter((b) => b.statusBayar === 'Lunas' && b.tglDibayar?.substring(0, 7) === currentMonthKey)
-        .reduce((sum, b) => sum + b.nilaiJasa, 0);
-
-  // Belum Ditagih (Status 'Belum Ditagih')
-  const belumDitagihNominal = relevantBooks
-    .filter((b) => b.statusBayar === 'Belum Ditagih')
-    .reduce((sum, b) => sum + b.nilaiJasa, 0);
-
-  // Siap Ditagih (Status Progres = 'Selesai', Status Bayar = 'Belum Ditagih')
-  const siapDitagihBooks = (isAll ? allBooks : relevantBooks).filter(
-    (b) => b.statusProgres === 'Selesai' && b.statusBayar === 'Belum Ditagih'
-  );
-  const siapDitagihCount = siapDitagihBooks.length;
-  const siapDitagihNominal = siapDitagihBooks.reduce((sum, b) => sum + b.nilaiJasa, 0);
-
-  // Jumlah selesai
-  const selesaiCount = isAll
-    ? allBooks.filter((b) => b.statusProgres === 'Selesai').length
-    : currentFinished.length;
+  const ditagihNominal = shared.ditagihNominal;
+  const dibayarNominal = shared.dibayarNominal;
+  const belumDitagihCount = shared.belumDitagihCount;
+  const belumDitagihNominal = shared.belumDitagihNominal;
+  const siapDitagihCount = shared.siapDitagihCount;
+  const siapDitagihNominal = shared.siapDitagihNominal;
+  const selesaiCount = shared.bukuSelesaiCount;
 
   // Hitung perbandingan dengan bulan lalu jika memilih bulan spesifik
   let bukuMasukDelta: number | null = null;
@@ -194,50 +200,34 @@ export function computeDashboardMetrics(allBooks: BookJob[], currentMonthKey: st
   let siapDitagihDelta: number | null = null;
 
   if (!isAll) {
-    const months = getAvailableMonths(allBooks);
+    const months = getAvailableMonths(allBooks, options);
     const curIdx = months.findIndex((m) => m.key === currentMonthKey);
     if (curIdx > 0) {
       const prevKey = months[curIdx - 1].key;
-      const prevIncoming = allBooks.filter((b) => b.tglTerima?.substring(0, 7) === prevKey).length;
-      const prevActive = allBooks.filter((b) => {
-        const tMonth = b.tglTerima?.substring(0, 7);
-        if (!tMonth || tMonth > prevKey) return false;
-        if (b.statusProgres === 'Selesai') {
-          const sMonth = b.tglSelesaiLayout?.substring(0, 7) || '';
-          return sMonth >= prevKey;
-        }
-        return true;
-      }).length;
-
-      const prevRelevant = allBooks.filter((b) => {
-        const tMonth = b.tglTerima?.substring(0, 7);
-        const sMonth = b.tglSelesaiLayout?.substring(0, 7);
-        const iMonth = b.tglInvoice?.substring(0, 7);
-        return tMonth === prevKey || sMonth === prevKey || iMonth === prevKey;
+      const prevShared = computeSharedMonthlyMetrics({
+        books: allBooks,
+        invoices: options?.invoices,
+        legacyInvoiceTglKirim: options?.legacyInvoiceTglKirim,
+        selectedMonth: prevKey,
+        completionOptions,
+        sections: shared.sections,
       });
 
-      const prevDitagih = prevRelevant
-        .filter((b) => b.statusBayar === 'Belum Dibayar' || b.statusBayar === 'Lunas')
-        .reduce((sum, b) => sum + b.nilaiJasa, 0);
+      const prevActive = allBooks.filter((b) => {
+        const tMonth = getBookMasukMonthKey(b);
+        return (
+          !isBookCompletedStatus(b.statusProgres, options?.statusSelesai) &&
+          !!tMonth &&
+          tMonth <= prevKey
+        );
+      }).length;
 
-      const prevDibayar = allBooks
-        .filter((b) => b.statusBayar === 'Lunas' && b.tglDibayar?.substring(0, 7) === prevKey)
-        .reduce((sum, b) => sum + b.nilaiJasa, 0);
-
-      const prevBelumDitagih = prevRelevant
-        .filter((b) => b.statusBayar === 'Belum Ditagih')
-        .reduce((sum, b) => sum + b.nilaiJasa, 0);
-
-      const prevSiap = prevRelevant.filter(
-        (b) => b.statusProgres === 'Selesai' && b.statusBayar === 'Belum Ditagih'
-      ).length;
-
-      bukuMasukDelta = calcDelta(bukuMasuk, prevIncoming);
+      bukuMasukDelta = calcDelta(bukuMasuk, prevShared.bukuMasukCount);
       masihAktifDelta = calcDelta(masihAktif, prevActive);
-      ditagihDelta = calcDelta(ditagihNominal, prevDitagih);
-      dibayarDelta = calcDelta(dibayarNominal, prevDibayar);
-      belumDitagihDelta = calcDelta(belumDitagihNominal, prevBelumDitagih);
-      siapDitagihDelta = calcDelta(siapDitagihCount, prevSiap);
+      ditagihDelta = calcDelta(ditagihNominal, prevShared.ditagihNominal);
+      dibayarDelta = calcDelta(dibayarNominal, prevShared.dibayarNominal);
+      belumDitagihDelta = calcDelta(belumDitagihNominal, prevShared.belumDitagihNominal);
+      siapDitagihDelta = calcDelta(siapDitagihCount, prevShared.siapDitagihCount);
     }
   }
 
@@ -247,15 +237,19 @@ export function computeDashboardMetrics(allBooks: BookJob[], currentMonthKey: st
     masihAktif,
     masihAktifDelta,
     ditagihNominal,
+    ditagihInvoiceCount: shared.ditagihInvoiceCount,
     ditagihDelta,
     dibayarNominal,
+    dibayarInvoiceCount: shared.dibayarInvoiceCount,
     dibayarDelta,
+    belumDitagihCount,
     belumDitagihNominal,
     belumDitagihDelta,
     siapDitagihCount,
     siapDitagihNominal,
     siapDitagihDelta,
     selesaiCount,
+    missingInvoiceDateCount: shared.missingInvoiceDateCount,
   };
 }
 
@@ -268,7 +262,11 @@ export interface WeeklyDataPoint {
   selesai: number;
 }
 
-export function computeWeeklyComparison(books: BookJob[], monthKey: string): WeeklyDataPoint[] {
+export function computeWeeklyComparison(
+  books: BookJob[],
+  monthKey: string,
+  options?: CompletionDateResolveOptions
+): WeeklyDataPoint[] {
   const weeks: WeeklyDataPoint[] = [
     { label: 'Minggu 1 (1-7)', masuk: 0, selesai: 0 },
     { label: 'Minggu 2 (8-14)', masuk: 0, selesai: 0 },
@@ -277,10 +275,10 @@ export function computeWeeklyComparison(books: BookJob[], monthKey: string): Wee
   ];
 
   books.forEach((b) => {
-    // Buku Masuk
-    if (b.tglTerima) {
-      const mStr = b.tglTerima.substring(0, 7);
-      if (monthKey === 'all' || mStr === monthKey) {
+    // Buku Masuk (tglTerima)
+    const masukMonth = getBookMasukMonthKey(b);
+    if (b.tglTerima && masukMonth) {
+      if (monthKey === 'all' || masukMonth === monthKey) {
         const day = parseInt(b.tglTerima.substring(8, 10), 10);
         if (day <= 7) weeks[0].masuk++;
         else if (day <= 14) weeks[1].masuk++;
@@ -289,11 +287,12 @@ export function computeWeeklyComparison(books: BookJob[], monthKey: string): Wee
       }
     }
 
-    // Buku Selesai
-    if (b.tglSelesaiLayout) {
-      const mStr = b.tglSelesaiLayout.substring(0, 7);
-      if (monthKey === 'all' || mStr === monthKey) {
-        const day = parseInt(b.tglSelesaiLayout.substring(8, 10), 10);
+    // Buku Selesai (resolveBookCompletionDate untuk buku berstatus Selesai/Finish)
+    if (isBookCompletedStatus(b.statusProgres, options?.statusSelesai)) {
+      const completionDate = resolveBookCompletionDate(b, options);
+      const selesaiMonth = getIsoMonthKey(completionDate);
+      if (completionDate && selesaiMonth && (monthKey === 'all' || selesaiMonth === monthKey)) {
+        const day = parseInt(completionDate.substring(8, 10), 10);
         if (day <= 7) weeks[0].selesai++;
         else if (day <= 14) weeks[1].selesai++;
         else if (day <= 21) weeks[2].selesai++;
@@ -422,18 +421,30 @@ export interface MonthlyIncome {
   count: number;
 }
 
-export function computeMonthlyIncome(books: BookJob[]): MonthlyIncome[] {
-  const months = getAvailableMonths(books);
+export function computeMonthlyIncome(
+  books: BookJob[],
+  options?: SharedAnalyticsOptions
+): MonthlyIncome[] {
+  const months = getAvailableMonths(books, options);
+  const sections = buildInvoiceHistorySections(books, {
+    activity: options?.activity,
+    logs: options?.logs,
+    statusSelesai: options?.statusSelesai,
+    invoices: options?.invoices,
+    legacyInvoiceTglKirim: options?.legacyInvoiceTglKirim,
+  });
+
   return months.map((m) => {
-    const matched = books.filter(
-      (b) => b.statusBayar === 'Lunas' && b.tglDibayar?.substring(0, 7) === m.key
+    const matchedGroups = sections.lunas.filter(
+      (g) => getInvoiceDibayarMonthKey(g) === m.key
     );
-    const totalDibayar = matched.reduce((s, b) => s + b.nilaiJasa, 0);
+    const totalDibayar = matchedGroups.reduce((s, g) => s + g.totalTagihan, 0);
+    const itemCount = matchedGroups.reduce((s, g) => s + g.rows.length, 0);
     return {
       monthKey: m.key,
       label: m.label.replace(/\s+\d{4}$/, ''),
       totalDibayar,
-      count: matched.length,
+      count: itemCount,
     };
   });
 }

@@ -17,13 +17,14 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { ActivityEntry, BookJob, BookLog, KeuanganSubTab, RevisionSettings, StatusProgresType, TabType } from '../types';
+import { ActivityEntry, BookJob, BookLog, InvoiceRecord, KeuanganSubTab, RevisionSettings, StatusProgresType, TabType } from '../types';
 import {
   getAvailableMonths,
   computeDashboardMetrics,
   computeWeeklyComparison,
   computeStatusDistribution,
   computeAttentionItems,
+  SharedAnalyticsOptions,
 } from '../utils/analytics';
 import {
   formatLogDateShort,
@@ -33,6 +34,7 @@ import {
 } from '../utils/formatters';
 import { buildCombinedStatusList } from '../utils/bookHelpers';
 import { isBookCompletedStatus } from '../utils/invoiceHistoryHelpers';
+import { getBookMasukMonthKey, getBookSelesaiMonthKey } from '../utils/monthlyMetrics';
 import {
   DEFAULT_REVISION_SETTINGS,
   buildLogsByBookKeyMap,
@@ -43,6 +45,8 @@ import { TargetGauge, WeeklyBarChart, StatusDonutChart } from './DashboardCharts
 
 interface DashboardTabProps {
   books: BookJob[];
+  invoices?: InvoiceRecord[];
+  legacyInvoiceTglKirim?: Record<string, string>;
   logs?: BookLog[];
   activity?: ActivityEntry[];
   customStatuses?: string[];
@@ -54,6 +58,7 @@ interface DashboardTabProps {
   onTabChange: (tab: TabType) => void;
   onOpenLogBaru?: () => void;
   onOpenRevisionLimitBooks?: () => void;
+  onOpenLegacyInvoiceModal?: () => void;
   onNavigateKeuangan?: (subTab: KeuanganSubTab) => void;
   onOpenSettings: () => void;
   onFilterStatusFromChart?: (status: string) => void;
@@ -65,6 +70,8 @@ interface DashboardTabProps {
 
 export const DashboardTab: React.FC<DashboardTabProps> = ({
   books,
+  invoices = [],
+  legacyInvoiceTglKirim = {},
   logs = [],
   activity = [],
   customStatuses = [],
@@ -76,6 +83,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onTabChange,
   onOpenLogBaru,
   onOpenRevisionLimitBooks,
+  onOpenLegacyInvoiceModal,
   onNavigateKeuangan,
   onOpenSettings,
   onFilterStatusFromChart,
@@ -88,15 +96,22 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   const hideNominals = hideNominalsProp ?? localHideNominals;
   const handleToggleHideNominals =
     onToggleHideNominals ?? (() => setLocalHideNominals((prev) => !prev));
-  const availableMonths = getAvailableMonths(books);
-  const metrics = computeDashboardMetrics(books, selectedMonth);
-  const weeklyData = computeWeeklyComparison(books, selectedMonth);
+  const sharedOptions: SharedAnalyticsOptions = {
+    invoices,
+    legacyInvoiceTglKirim,
+    activity,
+    logs,
+    statusSelesai,
+  };
+  const availableMonths = getAvailableMonths(books, sharedOptions);
+  const metrics = computeDashboardMetrics(books, selectedMonth, sharedOptions);
+  const weeklyData = computeWeeklyComparison(books, selectedMonth, sharedOptions);
   const statusDistribution = computeStatusDistribution(
     selectedMonth === 'all'
       ? books
       : books.filter((b) => {
-          const tm = b.tglTerima?.substring(0, 7);
-          const sm = b.tglSelesaiLayout?.substring(0, 7);
+          const tm = getBookMasukMonthKey(b);
+          const sm = getBookSelesaiMonthKey(b, sharedOptions);
           return tm === selectedMonth || sm === selectedMonth;
         })
   );
@@ -284,7 +299,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         <button
           type="button"
           onClick={() => goToBukuFilter('Semua')}
-          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[86px] max-h-[96px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-blue-300 dark:hover:border-blue-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[98px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-blue-300 dark:hover:border-blue-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
         >
           <div className="flex items-center justify-between gap-1.5 w-full">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -295,11 +310,16 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
             {renderDeltaBadge(metrics.bukuMasukDelta)}
           </div>
-          <div className="flex items-baseline gap-1">
-            <span className="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white">
-              {metrics.bukuMasuk}
+          <div className="mt-1">
+            <div className="flex items-baseline gap-1">
+              <span className="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                {metrics.bukuMasuk}
+              </span>
+              <span className="text-[11px] text-slate-400 font-medium">judul</span>
+            </div>
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
+              berdasarkan tgl naskah masuk
             </span>
-            <span className="text-[11px] text-slate-400 font-medium">judul</span>
           </div>
         </button>
 
@@ -307,7 +327,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         <button
           type="button"
           onClick={() => goToBukuFilter('Masih Aktif')}
-          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[86px] max-h-[96px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-amber-300 dark:hover:border-amber-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[98px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-amber-300 dark:hover:border-amber-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
         >
           <div className="flex items-center justify-between gap-1.5 w-full">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -318,19 +338,24 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
             {renderDeltaBadge(metrics.masihAktifDelta)}
           </div>
-          <div className="flex items-baseline gap-1">
-            <span className="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white">
-              {metrics.masihAktif}
+          <div className="mt-1">
+            <div className="flex items-baseline gap-1">
+              <span className="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                {metrics.masihAktif}
+              </span>
+              <span className="text-[11px] text-slate-400 font-medium">proses</span>
+            </div>
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
+              {isAll ? 'berdasarkan status aktif' : 'tgl masuk s.d. bulan ini'}
             </span>
-            <span className="text-[11px] text-slate-400 font-medium">proses</span>
           </div>
         </button>
 
         {/* KPI 3: Ditagih (Invoice) */}
         <button
           type="button"
-          onClick={() => goToKeuangan('ringkasan')}
-          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[86px] max-h-[96px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-purple-300 dark:hover:border-purple-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
+          onClick={() => goToKeuangan('riwayat')}
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[98px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-purple-300 dark:hover:border-purple-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
         >
           <div className="flex items-center justify-between gap-1.5 w-full">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -341,12 +366,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
             {renderDeltaBadge(metrics.ditagihDelta)}
           </div>
-          <div className="min-w-0 w-full">
+          <div className="min-w-0 w-full mt-1">
             <span className="sm:hidden text-lg font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white block truncate">
               {displayNominal(metrics.ditagihNominal, true)}
             </span>
             <span className="hidden sm:block text-sm lg:text-[15px] font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white truncate">
               {displayNominal(metrics.ditagihNominal)}
+            </span>
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
+              berdasarkan tgl invoice
             </span>
           </div>
         </button>
@@ -355,7 +383,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         <button
           type="button"
           onClick={() => goToKeuangan('riwayat')}
-          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[86px] max-h-[96px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-emerald-300 dark:hover:border-emerald-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[98px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-emerald-300 dark:hover:border-emerald-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
         >
           <div className="flex items-center justify-between gap-1.5 w-full">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -366,12 +394,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
             {renderDeltaBadge(metrics.dibayarDelta)}
           </div>
-          <div className="min-w-0 w-full">
+          <div className="min-w-0 w-full mt-1">
             <span className="sm:hidden text-lg font-extrabold tracking-tight tabular-nums text-[#1A9E7A] dark:text-emerald-400 block truncate">
               {displayNominal(metrics.dibayarNominal, true)}
             </span>
             <span className="hidden sm:block text-sm lg:text-[15px] font-extrabold tracking-tight tabular-nums text-[#1A9E7A] dark:text-emerald-400 truncate">
               {displayNominal(metrics.dibayarNominal)}
+            </span>
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
+              berdasarkan tgl bayar
             </span>
           </div>
         </button>
@@ -379,8 +410,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         {/* KPI 5: Belum Ditagih */}
         <button
           type="button"
-          onClick={() => goToKeuangan('invoice')}
-          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[86px] max-h-[96px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-rose-300 dark:hover:border-rose-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
+          onClick={() => goToKeuangan('riwayat')}
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[98px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-rose-300 dark:hover:border-rose-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
         >
           <div className="flex items-center justify-between gap-1.5 w-full">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -391,12 +422,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
             {renderDeltaBadge(metrics.belumDitagihDelta)}
           </div>
-          <div className="min-w-0 w-full">
+          <div className="min-w-0 w-full mt-1">
             <span className="sm:hidden text-lg font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white block truncate">
               {displayNominal(metrics.belumDitagihNominal, true)}
             </span>
             <span className="hidden sm:block text-sm lg:text-[15px] font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white truncate">
               {displayNominal(metrics.belumDitagihNominal)}
+            </span>
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
+              berdasarkan tgl selesai
             </span>
           </div>
         </button>
@@ -405,7 +439,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         <button
           type="button"
           onClick={() => goToBukuFilter('Siap Ditagih')}
-          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[86px] max-h-[96px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-blue-300 dark:hover:border-blue-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-3.5 min-h-[98px] border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-blue-300 dark:hover:border-blue-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between"
         >
           <div className="flex items-center justify-between gap-1.5 w-full">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -416,14 +450,45 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
             {renderDeltaBadge(metrics.siapDitagihDelta)}
           </div>
-          <div className="flex items-baseline gap-1">
-            <span className="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums text-[#2F6BDE] dark:text-blue-400">
-              {metrics.siapDitagihCount}
+          <div className="mt-1">
+            <div className="flex items-baseline gap-1">
+              <span className="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums text-[#2F6BDE] dark:text-blue-400">
+                {metrics.siapDitagihCount}
+              </span>
+              <span className="text-[11px] text-slate-400 font-medium">selesai</span>
+            </div>
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
+              berdasarkan tgl selesai
             </span>
-            <span className="text-[11px] text-slate-400 font-medium">selesai</span>
           </div>
         </button>
       </div>
+
+      {/* Catatan kecil bila ada invoice lama yang belum punya tanggal invoice */}
+      {metrics.missingInvoiceDateCount > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenLegacyInvoiceModal) {
+              onOpenLegacyInvoiceModal();
+            } else {
+              goToKeuangan('riwayat');
+            }
+          }}
+          className="w-full text-left px-3.5 py-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-900/60 hover:border-amber-400 flex items-center justify-between gap-2 text-xs transition-colors"
+        >
+          <span className="flex items-center gap-2 text-amber-800 dark:text-amber-200 font-semibold min-w-0">
+            <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span className="truncate">
+              {metrics.missingInvoiceDateCount} invoice belum punya tanggal invoice
+            </span>
+          </span>
+          <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 shrink-0 inline-flex items-center gap-0.5">
+            <span>Isi Nomor Invoice Lama</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </span>
+        </button>
+      )}
 
       {/* Kartu Kecil: Buku Revisi Mencapai Batas (Klik untuk buka daftar terfilter) */}
       <button

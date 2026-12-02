@@ -63,6 +63,8 @@ interface KeuanganTabProps {
   onMarkInvoiceSent?: (payload: MarkInvoiceSentPayload) => Promise<boolean>;
   onVoidInvoice?: (payload: VoidInvoicePayload) => Promise<boolean>;
   onAssignLegacyInvoiceNo?: (payload: AssignLegacyInvoiceNoPayload) => Promise<boolean>;
+  openLegacyInvoiceTrigger?: { nonce: number } | null;
+  onConsumeLegacyInvoiceTrigger?: () => void;
   currentUid?: string;
   hideNominals?: boolean;
   onToggleHideNominals?: () => void;
@@ -74,6 +76,10 @@ interface KeuanganTabProps {
 
 interface KeuanganRingkasanProps {
   books: BookJob[];
+  invoices?: InvoiceRecord[];
+  legacyInvoiceTglKirim?: Record<string, string>;
+  activity?: ActivityEntry[];
+  logs?: BookLog[];
   onSelectBook: (book: BookJob) => void;
   onGoToInvoice: (bookId: number) => void;
   onUpdateBook?: (book: BookJob, updates: Partial<BookJob>) => Promise<boolean>;
@@ -84,6 +90,10 @@ interface KeuanganRingkasanProps {
 
 const KeuanganRingkasanView: React.FC<KeuanganRingkasanProps> = ({
   books,
+  invoices = [],
+  legacyInvoiceTglKirim = {},
+  activity,
+  logs,
   onSelectBook,
   onGoToInvoice,
   onUpdateBook,
@@ -143,8 +153,14 @@ const KeuanganRingkasanView: React.FC<KeuanganRingkasanProps> = ({
   // Ringkasan per Paket
   const paketSummary = computePaketSummary(books);
 
-  // Pembayaran masuk per bulan (chart)
-  const monthlyIncomes = computeMonthlyIncome(books);
+  // Pembayaran masuk per bulan (chart) menggunakan fungsi bersama
+  const monthlyIncomes = computeMonthlyIncome(books, {
+    invoices,
+    legacyInvoiceTglKirim,
+    activity,
+    logs,
+    statusSelesai,
+  });
   const maxMonthlyIncome = Math.max(...monthlyIncomes.map((m) => m.totalDibayar), 1);
 
   // Daftar Piutang (Belum Dibayar), diurutkan umur terlama
@@ -1063,6 +1079,8 @@ export const KeuanganTab: React.FC<KeuanganTabProps> = ({
   onMarkInvoiceSent,
   onVoidInvoice,
   onAssignLegacyInvoiceNo,
+  openLegacyInvoiceTrigger,
+  onConsumeLegacyInvoiceTrigger,
   currentUid,
   hideNominals: hideNominalsProp,
   onToggleHideNominals,
@@ -1212,6 +1230,10 @@ export const KeuanganTab: React.FC<KeuanganTabProps> = ({
       {internalSubTab === 'ringkasan' && (
         <KeuanganRingkasanView
           books={books}
+          invoices={invoices}
+          legacyInvoiceTglKirim={legacyInvoiceTglKirim}
+          activity={activity}
+          logs={logs}
           onSelectBook={onSelectBook}
           onGoToInvoice={handleGoToInvoiceForBook}
           onUpdateBook={onUpdateBook}
@@ -1251,6 +1273,8 @@ export const KeuanganTab: React.FC<KeuanganTabProps> = ({
           onMarkInvoiceSent={onMarkInvoiceSent}
           onVoidInvoice={onVoidInvoice}
           onAssignLegacyInvoiceNo={onAssignLegacyInvoiceNo}
+          openLegacyInvoiceTrigger={openLegacyInvoiceTrigger}
+          onConsumeLegacyInvoiceTrigger={onConsumeLegacyInvoiceTrigger}
           hideNominals={hideNominals}
           activity={activity}
           logs={logs}

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Printer,
   Copy,
@@ -24,21 +24,20 @@ import {
   BookLog,
   InvoiceRecord,
 } from '../types';
-import { getAvailableMonths, MonthOption } from '../utils/analytics';
-import { formatRupiah, formatDateIndo, getMonthNameIndo } from '../utils/formatters';
+import { getAvailableMonths, SharedAnalyticsOptions } from '../utils/analytics';
+import { formatRupiah, formatDateIndo } from '../utils/formatters';
 import { getTodayIsoDate } from '../utils/bookHelpers';
 import {
   CompletionDateResolveOptions,
   InvoiceGroup,
-  bookMatchesMonthFilter,
   bookMatchesSearchFilter,
   buildInvoiceHistorySections,
-  groupMatchesMonthFilter,
   groupMatchesSearchFilter,
   isBookCompletedStatus,
   resolveBookCompletionDate,
   resolveSavedInvoiceNumber,
 } from '../utils/invoiceHistoryHelpers';
+import { computeSharedMonthlyMetrics } from '../utils/monthlyMetrics';
 import {
   InvoicePrintableSheet,
   PrintableInvoiceRow,
@@ -80,6 +79,8 @@ interface RiwayatInvoiceTabProps {
   onMarkInvoiceSent?: (payload: MarkInvoiceSentPayload) => Promise<boolean>;
   onVoidInvoice?: (payload: VoidInvoicePayload) => Promise<boolean>;
   onAssignLegacyInvoiceNo?: (payload: AssignLegacyInvoiceNoPayload) => Promise<boolean>;
+  openLegacyInvoiceTrigger?: { nonce: number } | null;
+  onConsumeLegacyInvoiceTrigger?: () => void;
   hideNominals?: boolean;
   activity?: ActivityEntry[];
   logs?: BookLog[];
@@ -117,6 +118,8 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
   onMarkInvoiceSent,
   onVoidInvoice,
   onAssignLegacyInvoiceNo,
+  openLegacyInvoiceTrigger,
+  onConsumeLegacyInvoiceTrigger,
   hideNominals = true,
   activity,
   logs,
@@ -167,6 +170,17 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
     [activity, logs, statusSelesai]
   );
 
+  const sharedAnalyticsOptions = useMemo<SharedAnalyticsOptions>(
+    () => ({
+      activity,
+      logs,
+      statusSelesai,
+      invoices,
+      legacyInvoiceTglKirim,
+    }),
+    [activity, logs, statusSelesai, invoices, legacyInvoiceTglKirim]
+  );
+
   // Buku selesai untuk pengingat tanpa tanggal selesai
   const finishedBooks = useMemo(() => {
     return books.filter((b) => isBookCompletedStatus(b.statusProgres, statusSelesai));
@@ -187,33 +201,21 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
     });
   }, [books, completionDateOptions, invoices, legacyInvoiceTglKirim]);
 
-  const monthOptions = useMemo(() => {
-    const base = getAvailableMonths(books);
-    const monthMap = new Map<string, MonthOption>(base.map((m) => [m.key, m]));
-    const inspectIso = (iso: string | null | undefined) => {
-      if (iso && /^\d{4}-\d{2}/.test(iso)) {
-        const key = iso.substring(0, 7);
-        if (!monthMap.has(key)) {
-          const year = parseInt(key.substring(0, 4), 10);
-          const month = parseInt(key.substring(5, 7), 10);
-          if (year >= 2000 && month >= 1 && month <= 12) {
-            monthMap.set(key, {
-              key,
-              label: `${getMonthNameIndo(month - 1)} ${year}`,
-              year,
-              month,
-            });
-          }
-        }
-      }
-    };
-    finishedBooks.forEach((b) => inspectIso(resolveBookCompletionDate(b, completionDateOptions)));
-    invoices.forEach((inv) => {
-      inspectIso(inv.tglInvoice);
-      inspectIso(inv.tglKirim);
+  const sharedMonthly = useMemo(() => {
+    return computeSharedMonthlyMetrics({
+      books,
+      invoices,
+      legacyInvoiceTglKirim,
+      selectedMonth,
+      completionOptions: completionDateOptions,
+      sections,
     });
-    return Array.from(monthMap.values()).sort((a, b) => a.key.localeCompare(b.key));
-  }, [books, finishedBooks, invoices, completionDateOptions]);
+  }, [books, invoices, legacyInvoiceTglKirim, selectedMonth, completionDateOptions, sections]);
+
+  const monthOptions = useMemo(
+    () => getAvailableMonths(books, sharedAnalyticsOptions),
+    [books, sharedAnalyticsOptions]
+  );
 
   // Buku Belum Dibayar / Lunas yang belum punya nomor invoice (untuk modal Isi Nomor Invoice Lama)
   const unnumberedBilledBooks = useMemo(() => {
@@ -226,33 +228,36 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
       .sort((a, b) => a.no - b.no);
   }, [books]);
 
-  // Terapkan filter periode bulan & pencarian
-  const periodAndSearchFiltered = useMemo(() => {
-    const belumDitagih = sections.belumDitagih.filter(
-      (b) =>
-        bookMatchesMonthFilter(b, selectedMonth, completionDateOptions) &&
-        bookMatchesSearchFilter(b, searchQuery)
-    );
-    const belumDibayar = sections.belumDibayar.filter(
-      (g) =>
-        groupMatchesMonthFilter(g, selectedMonth, completionDateOptions) &&
-        groupMatchesSearchFilter(g, searchQuery)
-    );
-    const lunas = sections.lunas.filter(
-      (g) =>
-        groupMatchesMonthFilter(g, selectedMonth, completionDateOptions) &&
-        groupMatchesSearchFilter(g, searchQuery)
-    );
-    const batal = sections.batal.filter(
-      (g) =>
-        groupMatchesMonthFilter(g, selectedMonth, completionDateOptions) &&
-        groupMatchesSearchFilter(g, searchQuery)
-    );
-    return { belumDitagih, belumDibayar, lunas, batal };
-  }, [sections, selectedMonth, searchQuery, completionDateOptions]);
+  const missingDateWithNumberGroups = useMemo(() => {
+    return sharedMonthly.missingInvoiceDateGroups.filter((g) => g.hasSavedInvoiceNo);
+  }, [sharedMonthly.missingInvoiceDateGroups]);
 
-  // Hitungan 5 kartu ringkasan (invoice Batal selalu dikecualikan dari total aktif)
+  // Terapkan filter periode bulan (dari fungsi bersama) & pencarian
+  const periodAndSearchFiltered = useMemo(() => {
+    const bukuSelesai = sharedMonthly.bukuSelesaiBooks.filter((b) =>
+      bookMatchesSearchFilter(b, searchQuery)
+    );
+    const belumDitagih = sharedMonthly.belumDitagihBooks.filter((b) =>
+      bookMatchesSearchFilter(b, searchQuery)
+    );
+    const belumDibayar = sharedMonthly.belumDibayarGroups.filter((g) =>
+      groupMatchesSearchFilter(g, searchQuery)
+    );
+    const lunas = sharedMonthly.dibayarGroups.filter((g) =>
+      groupMatchesSearchFilter(g, searchQuery)
+    );
+    const batal = sharedMonthly.batalGroups.filter((g) =>
+      groupMatchesSearchFilter(g, searchQuery)
+    );
+    const ditagih = sharedMonthly.ditagihGroups.filter((g) =>
+      groupMatchesSearchFilter(g, searchQuery)
+    );
+    return { bukuSelesai, belumDitagih, belumDibayar, lunas, batal, ditagih };
+  }, [sharedMonthly, searchQuery]);
+
+  // Hitungan 5 kartu ringkasan (konsisten dengan Dashboard lewat fungsi bersama; Batal selalu dikecualikan)
   const summaryStats = useMemo(() => {
+    const bukuSelesaiCount = periodAndSearchFiltered.bukuSelesai.length;
     const belumDitagihCount = periodAndSearchFiltered.belumDitagih.length;
     const belumDitagihNominal = periodAndSearchFiltered.belumDitagih.reduce(
       (sum, b) => sum + (b.nilaiJasa || 0),
@@ -279,12 +284,16 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
       0
     );
 
-    const bukuSelesaiCount = belumDitagihCount + belumDibayarBookCount + lunasBookCount;
+    const ditagihNominal = periodAndSearchFiltered.ditagih.reduce(
+      (sum, g) => sum + g.totalTagihan,
+      0
+    );
     const totalNilaiJasa = belumDitagihNominal + belumDibayarNominal + lunasNominal;
 
     return {
       bukuSelesaiCount,
       totalNilaiJasa,
+      ditagihNominal,
       belumDitagihCount,
       belumDitagihNominal,
       belumDibayarInvoiceCount,
@@ -440,6 +449,13 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
     setLegacyError(null);
     setIsLegacyModalOpen(true);
   };
+
+  useEffect(() => {
+    if (openLegacyInvoiceTrigger) {
+      openLegacyModal();
+      onConsumeLegacyInvoiceTrigger?.();
+    }
+  }, [openLegacyInvoiceTrigger]);
 
   const handleToggleLegacyBook = (key: string) => {
     setLegacySelectedBookKeys((prev) =>
@@ -1301,57 +1317,96 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
 
         {/* 5 Kartu Ringkasan Berurutan */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-1">
-          <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200/70 dark:border-slate-800">
-            <span className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider block">
-              Buku Selesai
-            </span>
-            <span className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5 block">
-              {summaryStats.bukuSelesaiCount} buku
-            </span>
-          </div>
-
-          <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200/70 dark:border-slate-800">
-            <span className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider block">
-              Total Nilai Jasa
-            </span>
-            <span className="text-lg sm:text-xl font-extrabold text-blue-600 dark:text-blue-400 tabular-nums mt-0.5 block">
-              {renderNominal(summaryStats.totalNilaiJasa)}
+          <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200/70 dark:border-slate-800 flex flex-col justify-between">
+            <div>
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider block">
+                Buku Selesai
+              </span>
+              <span className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5 block">
+                {summaryStats.bukuSelesaiCount} buku
+              </span>
+            </div>
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-1">
+              berdasarkan tgl selesai
             </span>
           </div>
 
-          <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200 dark:border-slate-700">
-            <span className="text-[10px] text-slate-600 dark:text-slate-300 font-bold uppercase tracking-wider block">
-              Belum Ditagih ({summaryStats.belumDitagihCount} buku)
-            </span>
-            <span className="text-lg sm:text-xl font-extrabold text-slate-800 dark:text-slate-100 tabular-nums mt-0.5 block">
-              {renderNominal(summaryStats.belumDitagihNominal)}
-            </span>
-          </div>
-
-          <div className="p-3 bg-amber-50/60 dark:bg-amber-950/20 rounded-2xl border border-amber-200/80 dark:border-amber-900/40">
-            <span className="text-[10px] text-amber-800 dark:text-amber-400 font-bold uppercase tracking-wider block">
-              Belum Dibayar ({summaryStats.belumDibayarInvoiceCount} inv)
-            </span>
-            <span className="text-lg sm:text-xl font-extrabold text-[#F59E0B] dark:text-amber-400 tabular-nums mt-0.5 block">
-              {renderNominal(summaryStats.belumDibayarNominal)}
-            </span>
-            <span className="text-[10px] text-amber-700/80 dark:text-amber-300/70 block mt-0.5">
-              {summaryStats.belumDibayarBookCount} item
+          <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200/70 dark:border-slate-800 flex flex-col justify-between">
+            <div>
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider block">
+                Total Nilai Jasa
+              </span>
+              <span className="text-lg sm:text-xl font-extrabold text-blue-600 dark:text-blue-400 tabular-nums mt-0.5 block">
+                {renderNominal(summaryStats.totalNilaiJasa)}
+              </span>
+            </div>
+            <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-1 truncate">
+              Ditagih (tgl inv): {renderNominal(summaryStats.ditagihNominal)}
             </span>
           </div>
 
-          <div className="col-span-2 sm:col-span-1 p-3 bg-emerald-50/60 dark:bg-emerald-950/20 rounded-2xl border border-emerald-200/80 dark:border-emerald-900/40">
-            <span className="text-[10px] text-emerald-800 dark:text-emerald-400 font-bold uppercase tracking-wider block">
-              Lunas ({summaryStats.lunasInvoiceCount} inv)
+          <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+            <div>
+              <span className="text-[10px] text-slate-600 dark:text-slate-300 font-bold uppercase tracking-wider block">
+                Belum Ditagih ({summaryStats.belumDitagihCount} buku)
+              </span>
+              <span className="text-lg sm:text-xl font-extrabold text-slate-800 dark:text-slate-100 tabular-nums mt-0.5 block">
+                {renderNominal(summaryStats.belumDitagihNominal)}
+              </span>
+            </div>
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-1">
+              berdasarkan tgl selesai
             </span>
-            <span className="text-lg sm:text-xl font-extrabold text-[#1A9E7A] dark:text-emerald-400 tabular-nums mt-0.5 block">
-              {renderNominal(summaryStats.lunasNominal)}
-            </span>
-            <span className="text-[10px] text-emerald-700/80 dark:text-emerald-300/70 block mt-0.5">
-              {summaryStats.lunasBookCount} item
-            </span>
+          </div>
+
+          <div className="p-3 bg-amber-50/60 dark:bg-amber-950/20 rounded-2xl border border-amber-200/80 dark:border-amber-900/40 flex flex-col justify-between">
+            <div>
+              <span className="text-[10px] text-amber-800 dark:text-amber-400 font-bold uppercase tracking-wider block">
+                Belum Dibayar ({summaryStats.belumDibayarInvoiceCount} inv)
+              </span>
+              <span className="text-lg sm:text-xl font-extrabold text-[#F59E0B] dark:text-amber-400 tabular-nums mt-0.5 block">
+                {renderNominal(summaryStats.belumDibayarNominal)}
+              </span>
+              <span className="text-[10px] text-amber-700/80 dark:text-amber-300/70 block mt-0.5">
+                {summaryStats.belumDibayarBookCount} item · berdasarkan tgl invoice
+              </span>
+            </div>
+          </div>
+
+          <div className="col-span-2 sm:col-span-1 p-3 bg-emerald-50/60 dark:bg-emerald-950/20 rounded-2xl border border-emerald-200/80 dark:border-emerald-900/40 flex flex-col justify-between">
+            <div>
+              <span className="text-[10px] text-emerald-800 dark:text-emerald-400 font-bold uppercase tracking-wider block">
+                Lunas ({summaryStats.lunasInvoiceCount} inv)
+              </span>
+              <span className="text-lg sm:text-xl font-extrabold text-[#1A9E7A] dark:text-emerald-400 tabular-nums mt-0.5 block">
+                {renderNominal(summaryStats.lunasNominal)}
+              </span>
+              <span className="text-[10px] text-emerald-700/80 dark:text-emerald-300/70 block mt-0.5">
+                {summaryStats.lunasBookCount} item · berdasarkan tgl bayar
+              </span>
+            </div>
           </div>
         </div>
+
+        {/* Catatan kecil bila ada invoice lama yang belum punya tanggal invoice */}
+        {sharedMonthly.missingInvoiceDateCount > 0 && (
+          <button
+            type="button"
+            onClick={() => openLegacyModal()}
+            className="w-full text-left px-3.5 py-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-900/60 hover:border-amber-400 flex items-center justify-between gap-2 text-xs transition-colors"
+          >
+            <span className="flex items-center gap-2 text-amber-800 dark:text-amber-200 font-semibold min-w-0">
+              <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="truncate">
+                {sharedMonthly.missingInvoiceDateCount} invoice belum punya tanggal invoice
+              </span>
+            </span>
+            <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 shrink-0 inline-flex items-center gap-0.5">
+              <span>Isi Nomor Invoice Lama</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Peringatan buku selesai yang belum punya tanggal selesai */}
@@ -1786,6 +1841,43 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                 </div>
               )}
             </div>
+
+            {missingDateWithNumberGroups.length > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 space-y-2">
+                <div className="text-xs font-bold text-amber-800 dark:text-amber-200">
+                  Invoice bernomor yang belum punya tanggal invoice ({missingDateWithNumberGroups.length})
+                </div>
+                <div className="max-h-36 overflow-y-auto divide-y divide-amber-200/70 dark:divide-amber-900/50 rounded-lg bg-white/80 dark:bg-slate-900/60 border border-amber-200/80 dark:border-amber-900/50">
+                  {missingDateWithNumberGroups.map((g) => (
+                    <div
+                      key={`missing-date-group-${g.groupKey}`}
+                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-mono font-bold text-slate-900 dark:text-white">
+                          {g.invoiceNo}
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block truncate">
+                          {g.rows.map((r) => r.judul).join(', ')}
+                        </span>
+                      </div>
+                      {onUpdateInvoiceGroup && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsLegacyModalOpen(false);
+                            openEditModal(g);
+                          }}
+                          className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 text-[11px] font-bold hover:bg-amber-200 transition-colors"
+                        >
+                          Isi tgl invoice
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-2 pt-1">
               <button

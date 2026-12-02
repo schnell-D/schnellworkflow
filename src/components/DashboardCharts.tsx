@@ -42,7 +42,7 @@ export const TargetGauge: React.FC<TargetGaugeProps> = ({
             Target Bulan Ini
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-            Buku selesai ({monthLabel})
+            Buku selesai ({monthLabel}) · berdasarkan tgl selesai
           </p>
         </div>
         {onEditTarget && (

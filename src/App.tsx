@@ -239,6 +239,9 @@ export default function App() {
   const [bukuNavigationPreset, setBukuNavigationPreset] =
     useState<BukuNavigationPreset | null>(null);
   const [selectedInvoiceBookId, setSelectedInvoiceBookId] = useState<number | null>(null);
+  const [openLegacyInvoiceTrigger, setOpenLegacyInvoiceTrigger] = useState<{
+    nonce: number;
+  } | null>(null);
   // Pengaturan tunggal Tampilkan/Sembunyikan nominal untuk Dashboard & Keuangan (bawaan tersembunyi)
   const [hideNominals, setHideNominals] = useState<boolean>(true);
 
@@ -1666,6 +1669,8 @@ export default function App() {
               ) : (
                 <DashboardTab
                   books={books}
+                  invoices={invoices}
+                  legacyInvoiceTglKirim={cloudProfileData?.legacyInvoiceTglKirim}
                   logs={logs}
                   activity={activity}
                   customStatuses={customStatuses}
@@ -1679,6 +1684,12 @@ export default function App() {
                   onOpenRevisionLimitBooks={() => {
                     setBukuNavigationPreset({ group: 'semua', revisiMencapaiBatasOnly: true });
                     setActiveTab('buku');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  onOpenLegacyInvoiceModal={() => {
+                    setKeuanganSubTab('riwayat');
+                    setActiveTab('keuangan');
+                    setOpenLegacyInvoiceTrigger({ nonce: Date.now() });
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
                   onNavigateKeuangan={(subTab) => {
@@ -1750,6 +1761,8 @@ export default function App() {
                 onMarkInvoiceSent={handleMarkInvoiceSent}
                 onVoidInvoice={handleVoidInvoice}
                 onAssignLegacyInvoiceNo={handleAssignLegacyInvoiceNo}
+                openLegacyInvoiceTrigger={openLegacyInvoiceTrigger}
+                onConsumeLegacyInvoiceTrigger={() => setOpenLegacyInvoiceTrigger(null)}
                 selectedInvoiceBookId={selectedInvoiceBookId}
                 activeSubTab={
                   activeTab === 'invoice'
