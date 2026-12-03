@@ -1,15 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   BookPlus,
-  BookOpen,
-  User,
-  Layers,
   Palette,
-  Hash,
   Barcode,
-  Sparkles,
   Check,
+  Calculator,
 } from 'lucide-react';
 import {
   BookJob,
@@ -18,8 +14,14 @@ import {
   PaketType,
   KategoriType,
   StatusProgresType,
+  PackageRates,
 } from '../types';
 import { getTodayIsoDate } from '../utils/bookHelpers';
+import { formatRupiah } from '../utils/formatters';
+import {
+  DEFAULT_PACKAGE_RATES,
+  computeBookTariffCalculation,
+} from '../utils/packagePricingHelpers';
 import {
   KATEGORI_BUKU_LIST,
   PAKET_LIST,
@@ -32,6 +34,7 @@ interface AddBookModalProps {
   onClose: () => void;
   onAddBook: (newBook: Omit<BookJob, 'no'>) => void;
   nextBookNo: number;
+  packageRates?: PackageRates;
 }
 
 const UKURAN_OPTIONS = [...UKURAN_BUKU_LIST, 'Custom'];
@@ -41,6 +44,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
   onClose,
   onAddBook,
   nextBookNo,
+  packageRates = DEFAULT_PACKAGE_RATES,
 }) => {
   const [judul, setJudul] = useState('');
   const [penulis, setPenulis] = useState('');
@@ -49,6 +53,8 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
   const [halamanWarna, setHalamanWarna] = useState<HalamanWarnaType>('BW');
   const [estimasiHalaman, setEstimasiHalaman] = useState<string>('200');
   const [nilaiJasaInput, setNilaiJasaInput] = useState<string>('');
+  const [isNilaiJasaManual, setIsNilaiJasaManual] = useState<boolean>(false);
+  const [hargaKhusus, setHargaKhusus] = useState<boolean>(false);
 
   // Opsi Tambahan
   const [paket, setPaket] = useState<PaketType>('Standart');
@@ -58,6 +64,32 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
   const [statusIsbn, setStatusIsbn] = useState<StatusIsbnType>('Belum ada ISBN');
   const [statusProgres, setStatusProgres] = useState<StatusProgresType>('Di Saya');
 
+  const parsedEstimasi = Math.max(0, parseInt(estimasiHalaman, 10) || 0);
+  const cleanNilaiJasa = parseInt(nilaiJasaInput.replace(/\D/g, ''), 10) || 0;
+  const tariffCalc = computeBookTariffCalculation(
+    {
+      paket,
+      halamanFinal: 0,
+      halamanAwal: parsedEstimasi,
+      estimasiHalaman: parsedEstimasi,
+      nilaiJasa: cleanNilaiJasa,
+      hargaKhusus,
+    },
+    packageRates
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setIsNilaiJasaManual(false);
+    setHargaKhusus(false);
+    setKodeProduksi(`PRD-2026-${String(nextBookNo).padStart(3, '0')}`);
+  }, [isOpen, nextBookNo]);
+
+  useEffect(() => {
+    if (!isOpen || isNilaiJasaManual || hargaKhusus) return;
+    setNilaiJasaInput(parsedEstimasi > 0 ? String(tariffCalc.expectedNominal) : '');
+  }, [isOpen, isNilaiJasaManual, hargaKhusus, parsedEstimasi, tariffCalc.expectedNominal]);
+
   if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -65,8 +97,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
     if (!judul.trim() || !penulis.trim()) return;
 
     const finalUkuran = ukuranBuku === 'Custom' ? customUkuran.trim() || 'Custom' : ukuranBuku;
-    const hal = parseInt(estimasiHalaman, 10) || 0;
-    const cleanNilaiJasa = parseInt(nilaiJasaInput.replace(/\D/g, ''), 10) || 0;
+    const hal = Math.max(0, parseInt(estimasiHalaman, 10) || 0);
     const today = getTodayIsoDate();
 
     const newBookData: Omit<BookJob, 'no'> = {
@@ -80,9 +111,10 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
       updateTerakhir: today,
       hariBerjalan: 1,
       halamanAwal: hal,
-      halamanFinal: hal,
+      halamanFinal: 0,
       stuck: 'Tidak',
       nilaiJasa: cleanNilaiJasa,
+      ...(hargaKhusus ? { hargaKhusus: true } : {}),
       statusBayar: 'Belum Ditagih',
       tglInvoice: null,
       tglDibayar: null,
@@ -106,6 +138,8 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
     setPenulis('');
     setIsbn('');
     setNilaiJasaInput('');
+    setIsNilaiJasaManual(false);
+    setHargaKhusus(false);
   };
 
   return (
@@ -247,53 +281,117 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
           </div>
 
           {/* Kategori, Paket & Nilai Jasa */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-            <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block mb-1">
-                Kategori
-              </label>
-              <select
-                value={kategori}
-                onChange={(e) => setKategori(e.target.value as KategoriType)}
-                className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-              >
-                {KATEGORI_BUKU_LIST.map((kat) => (
-                  <option key={kat} value={kat}>
-                    {kat}
-                  </option>
-                ))}
-              </select>
+          <div className="space-y-2.5 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block mb-1">
+                  Kategori
+                </label>
+                <select
+                  value={kategori}
+                  onChange={(e) => setKategori(e.target.value as KategoriType)}
+                  className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                >
+                  {KATEGORI_BUKU_LIST.map((kat) => (
+                    <option key={kat} value={kat}>
+                      {kat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block mb-1">
+                  Paket Layanan
+                </label>
+                <select
+                  value={paket}
+                  onChange={(e) => setPaket(e.target.value as PaketType)}
+                  className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                >
+                  {PAKET_LIST.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block mb-1">
+                  Nilai Jasa (Rp)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={nilaiJasaInput}
+                  onChange={(e) => {
+                    setIsNilaiJasaManual(true);
+                    setNilaiJasaInput(e.target.value.replace(/[^0-9]/g, ''));
+                  }}
+                  placeholder="Otomatis dari tarif"
+                  className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
             </div>
 
-            <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block mb-1">
-                Paket Layanan
-              </label>
-              <select
-                value={paket}
-                onChange={(e) => setPaket(e.target.value as PaketType)}
-                className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-              >
-                {PAKET_LIST.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {/* Info hitungan tarif otomatis & opsi Harga khusus */}
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                  <Calculator className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <span className="tabular-nums">
+                    Hitungan tarif: <strong>{tariffCalc.pages} hlm</strong> &times;{' '}
+                    <strong>{formatRupiah(tariffCalc.ratePerPage)}</strong> ={' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {formatRupiah(tariffCalc.expectedNominal)}
+                    </strong>
+                  </span>
+                  {tariffCalc.isEstimate && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">
+                      berdasarkan estimasi
+                    </span>
+                  )}
+                </div>
 
-            <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block mb-1">
-                Nilai Jasa (Rp)
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={nilaiJasaInput}
-                onChange={(e) => setNilaiJasaInput(e.target.value.replace(/[^0-9]/g, ''))}
-                placeholder="Opsional, mis. 1500000"
-                className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-base sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
+                {tariffCalc.pages > 0 && cleanNilaiJasa !== tariffCalc.expectedNominal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsNilaiJasaManual(false);
+                      setNilaiJasaInput(String(tariffCalc.expectedNominal));
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold transition-colors shrink-0"
+                  >
+                    Pakai hitungan
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="add-book-harga-khusus"
+                  className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  <input
+                    id="add-book-harga-khusus"
+                    type="checkbox"
+                    checked={hargaKhusus}
+                    onChange={(e) => setHargaKhusus(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>Harga khusus</span>
+                  <span className="text-[11px] font-normal text-slate-400">
+                    (lewati peringatan selisih &amp; pembaruan tarif massal)
+                  </span>
+                </label>
+
+                {!hargaKhusus && tariffCalc.pages > 0 && tariffCalc.hasMismatch && (
+                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[11px] font-bold tabular-nums">
+                    Selisih {formatRupiah(tariffCalc.absDiff)} dari tarif
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 

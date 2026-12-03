@@ -3,12 +3,18 @@ import { Sun, Moon, RefreshCw, LogOut, ChevronDown, User, Bell } from 'lucide-re
 import { TabType, AuthUser, BookLog, BookJob } from '../types';
 import { formatLogDateShort } from '../utils/formatters';
 import { APP_VERSION, APP_VERSION_HISTORY } from '../config/appVersion';
+import { BookStuckEvaluation } from '../utils/stuckHelpers';
 
 export interface RevisionAlertItem {
   book: BookJob;
   totalRevisi: number;
   batasGratis: number;
   exceedsLimit: boolean;
+}
+
+export interface StuckAlertItem {
+  book: BookJob;
+  evaluation: BookStuckEvaluation;
 }
 
 interface HeaderProps {
@@ -23,7 +29,9 @@ interface HeaderProps {
   newLogsCount?: number;
   urgentNewLogs?: Array<{ log: BookLog; book?: BookJob }>;
   revisionAlerts?: RevisionAlertItem[];
+  stuckAlerts?: StuckAlertItem[];
   onSelectRevisionBook?: (book: BookJob) => void;
+  onSelectStuckBook?: (book: BookJob) => void;
   onOpenLogBaru?: () => void;
   currentUser: AuthUser | null;
   onLogout: () => void;
@@ -41,12 +49,14 @@ export const Header: React.FC<HeaderProps> = ({
   newLogsCount = 0,
   urgentNewLogs = [],
   revisionAlerts = [],
+  stuckAlerts = [],
   onSelectRevisionBook,
+  onSelectStuckBook,
   onOpenLogBaru,
   currentUser,
   onLogout,
 }) => {
-  const totalBellCount = newLogsCount + revisionAlerts.length;
+  const totalBellCount = newLogsCount + revisionAlerts.length + stuckAlerts.length;
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [isVersionOpen, setIsVersionOpen] = useState(false);
@@ -284,10 +294,47 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                 )}
 
+                {stuckAlerts.length > 0 && (
+                  <div className="border-b border-slate-100 dark:border-slate-800">
+                    <div className="px-4 py-2 bg-rose-50/70 dark:bg-rose-950/30 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-rose-700 dark:text-rose-300">
+                        Buku Stuck ({stuckAlerts.length})
+                      </span>
+                    </div>
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-44 overflow-y-auto">
+                      {stuckAlerts.map(({ book, evaluation }) => (
+                        <button
+                          key={`stuck-alert-${book.id || book.no}`}
+                          type="button"
+                          onClick={() => {
+                            setIsNotifOpen(false);
+                            (onSelectStuckBook || onSelectRevisionBook)?.(book);
+                          }}
+                          className="w-full px-4 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                            <span className="text-slate-900 dark:text-white truncate">
+                              #{book.no} {book.judul}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 tabular-nums bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300">
+                              {evaluation.inactiveDays} hr · {evaluation.positionLabel}
+                            </span>
+                          </div>
+                          {evaluation.lastActivity && (
+                            <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                              {evaluation.lastActivity.summaryText}
+                            </p>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {urgentNewLogs.length === 0 ? (
-                  revisionAlerts.length === 0 ? (
+                  revisionAlerts.length === 0 && stuckAlerts.length === 0 ? (
                     <div className="px-4 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
-                      Semua catatan log selesai dan tidak ada revisi mencapai batas.
+                      Semua catatan log selesai dan tidak ada buku stuck atau revisi mencapai batas.
                     </div>
                   ) : null
                 ) : (

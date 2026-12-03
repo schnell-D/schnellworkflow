@@ -61,6 +61,8 @@ export interface PaketRevisionSetting {
 
 export type RevisionSettings = Record<PaketType, PaketRevisionSetting>;
 
+export type PackageRates = Record<PaketType, number>;
+
 export interface FinalHistoryEntry {
   finalKe: number;
   tglSelesai: string | null;
@@ -147,6 +149,7 @@ export interface BookJob {
   halamanFinal: number;
   stuck: 'Ya' | 'Tidak';
   nilaiJasa: number; // Rupiah
+  hargaKhusus?: boolean; // Tandai harga khusus agar dilewati saat hitung ulang / ubah tarif massal
   statusBayar: StatusBayarType;
   tglInvoice: string | null; // YYYY-MM-DD atau null
   tglDibayar: string | null; // YYYY-MM-DD atau null
@@ -227,7 +230,9 @@ export interface ActivityEntry {
     | 'import_batch'
     | 'import_workbook'
     | 'payment_done'
-    | 'book_created';
+    | 'book_created'
+    | 'tariff_bulk_update'
+    | 'book_followup';
   title: string;
   detail: string;
   bookId?: string;

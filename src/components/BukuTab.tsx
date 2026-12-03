@@ -3,7 +3,6 @@ import {
   Search,
   SlidersHorizontal,
   X,
-  AlertTriangle,
   Clock,
   ArrowUpDown,
   BookOpen,
@@ -16,11 +15,19 @@ import {
   MessageSquareText,
   HelpCircle,
   Check,
+  CheckCircle2,
   ExternalLink,
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
-import { BookJob, BookLog, RevisionSettings, StatusProgresType } from '../types';
+import {
+  ActivityEntry,
+  BookJob,
+  BookLog,
+  PackageRates,
+  RevisionSettings,
+  StatusProgresType,
+} from '../types';
 import {
   DEFAULT_BATAS_HARI_TERLAMBAT,
   DEFAULT_STATUS_DI_SAYA,
@@ -37,7 +44,7 @@ import {
   isStatusSelesai,
   resolveStatusGroup,
 } from '../config/masterData';
-import { getPaketBadge } from '../utils/formatters';
+import { formatRupiah, getPaketBadge } from '../utils/formatters';
 import { buildCombinedStatusList, computeDaysInStatus } from '../utils/bookHelpers';
 import { BookLogSummary, summarizeBookLogs } from '../utils/logHelpers';
 import {
@@ -48,12 +55,22 @@ import {
   getBookRevisionMapKey,
 } from '../utils/revisionHelpers';
 import {
+  DEFAULT_PACKAGE_RATES,
+  computeBookTariffCalculation,
+} from '../utils/packagePricingHelpers';
+import {
   getFinalCycleBadgeNumber,
   isBookCompletedStatus,
 } from '../utils/invoiceHistoryHelpers';
+import {
+  DEFAULT_BATAS_HARI_STUCK,
+  buildStuckEvaluationMap,
+} from '../utils/stuckHelpers';
 import { AddBookModal } from './AddBookModal';
 import { RevisionChip } from './RevisionChip';
 import { ReopenBookModal, ReopenBookPayload } from './ReopenBookModal';
+import { StuckBadge } from './StuckBadge';
+import { StuckFollowUpModal } from './StuckFollowUpModal';
 
 export type BukuGroupFilter = 'semua' | StatusGroupKey;
 export type BukuPaymentFilter = 'semua' | 'belum_ditagih' | 'sudah_ditagih' | 'lunas';
@@ -75,12 +92,15 @@ export interface BukuNavigationPreset {
 interface BukuTabProps {
   books: BookJob[];
   logs?: BookLog[];
+  activity?: ActivityEntry[];
   customStatuses?: string[];
   statusGroupOverrides?: Record<string, StatusGroupKey>;
   statusDiSaya?: string[];
   statusSelesai?: string;
   batasHariTerlambat?: number;
+  batasHariStuck?: number;
   revisionSettings?: RevisionSettings;
+  packageRates?: PackageRates;
   bukuViewMode?: 'daftar' | 'kartu';
   onBukuViewModeChange?: (mode: 'daftar' | 'kartu') => void;
   onSelectBook: (book: BookJob) => void;
@@ -91,6 +111,7 @@ interface BukuTabProps {
     book: BookJob,
     payload: ReopenBookPayload
   ) => Promise<boolean> | boolean | Promise<void> | void;
+  onFollowUpBook?: (book: BookJob, reason: string) => Promise<boolean> | boolean;
   initialStatusFilter?: string | null;
   onClearInitialStatusFilter?: () => void;
   navigationPreset?: BukuNavigationPreset | null;
@@ -108,12 +129,15 @@ function parseGroupFromHash(): BukuGroupFilter | null {
 export const BukuTab: React.FC<BukuTabProps> = ({
   books,
   logs = [],
+  activity = [],
   customStatuses = [],
   statusGroupOverrides = {},
   statusDiSaya = [...DEFAULT_STATUS_DI_SAYA],
   statusSelesai = DEFAULT_STATUS_SELESAI,
   batasHariTerlambat = DEFAULT_BATAS_HARI_TERLAMBAT,
+  batasHariStuck = DEFAULT_BATAS_HARI_STUCK,
   revisionSettings = DEFAULT_REVISION_SETTINGS,
+  packageRates = DEFAULT_PACKAGE_RATES,
   bukuViewMode,
   onBukuViewModeChange,
   onSelectBook,
@@ -121,6 +145,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
   onOpenImport,
   onQuickStatusChange,
   onReopenBook,
+  onFollowUpBook,
   initialStatusFilter,
   onClearInitialStatusFilter,
   navigationPreset,
@@ -187,6 +212,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
   const [openMenuBookKey, setOpenMenuBookKey] = useState<string | null>(null);
   const [quickStatusModalBook, setQuickStatusModalBook] = useState<BookJob | null>(null);
   const [reopenModalBook, setReopenModalBook] = useState<BookJob | null>(null);
+  const [followUpModalBook, setFollowUpModalBook] = useState<BookJob | null>(null);
 
   // Sync URL hash <-> selectedGroup
   useEffect(() => {
@@ -394,6 +420,26 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     return map;
   }, [books, logs, revisionSettings]);
 
+  const stuckByBookKey = useMemo(
+    () =>
+      buildStuckEvaluationMap(books, {
+        logs,
+        activity,
+        statusSelesai,
+        statusGroupOverrides,
+        batasHariStuck,
+      }),
+    [books, logs, activity, statusSelesai, statusGroupOverrides, batasHariStuck]
+  );
+
+  const stuckCount = useMemo(() => {
+    let count = 0;
+    stuckByBookKey.forEach((ev) => {
+      if (ev.isStuck) count++;
+    });
+    return count;
+  }, [stuckByBookKey]);
+
   // Hitungan untuk baris kelompok status & tombol cepat "Di Saya"
   const groupCounts = useMemo(() => {
     let semua = 0;
@@ -500,10 +546,14 @@ export const BukuTab: React.FC<BukuTabProps> = ({
           const uk = (book.ukuran || book.ukuranBuku || '').trim();
           if (uk !== selectedUkuran) return false;
         }
-        if (stuckOnly && book.stuck !== 'Ya') return false;
+        const bookKey = getBookRevisionMapKey(book);
+        const stuckEval = stuckByBookKey.get(bookKey);
+        const isStuck = Boolean(stuckEval?.isStuck);
+
+        if (stuckOnly && !isStuck) return false;
         if (adaPertanyaanOnly && !book.adaPertanyaan) return false;
         if (revisiMencapaiBatasOnly) {
-          const revInfo = revisionInfoByBookKey.get(getBookRevisionMapKey(book));
+          const revInfo = revisionInfoByBookKey.get(bookKey);
           if (!revInfo || !revInfo.atOrOverLimit) return false;
         }
 
@@ -522,7 +572,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
         if (siapDitagihOnly && !(finished && book.statusBayar === 'Belum Ditagih')) return false;
         if (perluPerhatianOnly) {
           const needsAttention =
-            book.stuck === 'Ya' ||
+            isStuck ||
             grp === 'masalah' ||
             (finished && book.statusBayar === 'Belum Ditagih') ||
             book.statusBayar === 'Belum Dibayar' ||
@@ -558,6 +608,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     selectedKategori,
     selectedUkuran,
     stuckOnly,
+    stuckByBookKey,
     adaPertanyaanOnly,
     revisiMencapaiBatasOnly,
     revisionInfoByBookKey,
@@ -816,7 +867,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
               : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
           }`}
         >
-          <span>Hanya yang stuck</span>
+          <span>Hanya yang stuck ({stuckCount})</span>
           <span
             className={`w-9 h-5 rounded-full p-0.5 flex items-center transition-colors ${
               draftStuckOnly ? 'bg-rose-600 justify-end' : 'bg-slate-300 dark:bg-slate-600 justify-start'
@@ -929,6 +980,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     const isFinishBook =
       isBookCompletedStatus(book.statusProgres, statusSelesai) ||
       resolveStatusGroup(book.statusProgres, statusGroupOverrides) === 'finish';
+    const isStuck = Boolean(stuckByBookKey.get(getBookRevisionMapKey(book))?.isStuck);
     return (
       <div
         className="relative shrink-0"
@@ -967,6 +1019,19 @@ export const BukuTab: React.FC<BukuTabProps> = ({
               >
                 <RefreshCw className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                 <span>Ganti status</span>
+              </button>
+            )}
+            {isStuck && onFollowUpBook && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenuBookKey(null);
+                  setFollowUpModalBook(book);
+                }}
+                className="w-full min-h-[40px] px-3 py-2 text-left text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center gap-2"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>Sudah ditindaklanjuti</span>
               </button>
             )}
             {onReopenBook && isFinishBook && (
@@ -1091,6 +1156,27 @@ export const BukuTab: React.FC<BukuTabProps> = ({
                 }`}
               >
                 {groupCounts.diSaya}
+              </span>
+            </button>
+
+            {/* Tombol cepat "Stuck N" */}
+            <button
+              type="button"
+              onClick={() => setStuckOnly((prev) => !prev)}
+              aria-pressed={stuckOnly}
+              className={`min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-colors duration-150 motion-reduce:transition-none ${
+                stuckOnly
+                  ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                  : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100'
+              }`}
+            >
+              <span>Stuck</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums ${
+                  stuckOnly ? 'bg-white/20 text-white' : 'bg-rose-600 text-white'
+                }`}
+              >
+                {stuckCount}
               </span>
             </button>
 
@@ -1401,13 +1487,15 @@ export const BukuTab: React.FC<BukuTabProps> = ({
             const isDiSaya = isBookDiSaya(book.statusProgres, statusDiSaya);
             const daysInStatus = computeDaysInStatus(book);
             const isOverdue = isDiSaya && daysInStatus > batasHariTerlambat;
-            const isStuck = book.stuck === 'Ya';
+            const bookKey = getBookRevisionMapKey(book);
+            const stuckEval = stuckByBookKey.get(bookKey);
             const logSum =
               (book.id ? logSummaryByBook.get(book.id) : undefined) ||
               logSummaryByBook.get(`no_${book.no}`);
-            const revInfo = revisionInfoByBookKey.get(getBookRevisionMapKey(book));
+            const revInfo = revisionInfoByBookKey.get(bookKey);
             const finalCycleBadge = getFinalCycleBadgeNumber(book, statusSelesai);
             const isKoreksiPascaFinal = book.statusProgres === 'Koreksi Pasca-Final';
+            const tariffCalc = computeBookTariffCalculation(book, packageRates);
 
             return (
               <div
@@ -1441,6 +1529,18 @@ export const BukuTab: React.FC<BukuTabProps> = ({
                         compact
                       />
                     )}
+                    {book.hargaKhusus ? (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        Harga khusus
+                      </span>
+                    ) : (
+                      tariffCalc.pages > 0 &&
+                      tariffCalc.hasMismatch && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 tabular-nums">
+                          Selisih {formatRupiah(tariffCalc.absDiff)} dari tarif
+                        </span>
+                      )
+                    )}
                     {isKoreksiPascaFinal && (
                       <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-orange-100 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300 border border-orange-200 dark:border-orange-800">
                         Koreksi pasca-final
@@ -1465,11 +1565,13 @@ export const BukuTab: React.FC<BukuTabProps> = ({
                         Menunggu kamu - {daysInStatus} hari
                       </span>
                     )}
-                    {isStuck && (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400 inline-flex items-center gap-0.5">
-                        <AlertTriangle className="w-2.5 h-2.5" />
-                        Stuck
-                      </span>
+                    {stuckEval?.isStuck && (
+                      <StuckBadge
+                        evaluation={stuckEval}
+                        compact
+                        showFollowUpButton={Boolean(onFollowUpBook)}
+                        onFollowUp={() => setFollowUpModalBook(book)}
+                      />
                     )}
                     {book.adaPertanyaan && (
                       <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 inline-flex items-center gap-0.5">
@@ -1513,13 +1615,16 @@ export const BukuTab: React.FC<BukuTabProps> = ({
             const isDiSaya = isBookDiSaya(book.statusProgres, statusDiSaya);
             const daysInStatus = computeDaysInStatus(book);
             const isOverdue = isDiSaya && daysInStatus > batasHariTerlambat;
-            const isStuck = book.stuck === 'Ya';
+            const bookKey = getBookRevisionMapKey(book);
+            const stuckEval = stuckByBookKey.get(bookKey);
+            const isStuck = Boolean(stuckEval?.isStuck);
             const logSum =
               (book.id ? logSummaryByBook.get(book.id) : undefined) ||
               logSummaryByBook.get(`no_${book.no}`);
-            const revInfo = revisionInfoByBookKey.get(getBookRevisionMapKey(book));
+            const revInfo = revisionInfoByBookKey.get(bookKey);
             const finalCycleBadge = getFinalCycleBadgeNumber(book, statusSelesai);
             const isKoreksiPascaFinal = book.statusProgres === 'Koreksi Pasca-Final';
+            const tariffCalc = computeBookTariffCalculation(book, packageRates);
 
             return (
               <div
@@ -1549,6 +1654,18 @@ export const BukuTab: React.FC<BukuTabProps> = ({
                           compact
                         />
                       )}
+                      {book.hargaKhusus ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          Harga khusus
+                        </span>
+                      ) : (
+                        tariffCalc.pages > 0 &&
+                        tariffCalc.hasMismatch && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 tabular-nums">
+                            Selisih {formatRupiah(tariffCalc.absDiff)} dari tarif
+                          </span>
+                        )
+                      )}
                       {isKoreksiPascaFinal && (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300 border border-orange-200 dark:border-orange-800">
                           Koreksi pasca-final
@@ -1559,11 +1676,13 @@ export const BukuTab: React.FC<BukuTabProps> = ({
                           Final ke-{finalCycleBadge}
                         </span>
                       )}
-                      {isStuck && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400 inline-flex items-center gap-1">
-                          <AlertTriangle className="w-2.5 h-2.5" />
-                          Stuck
-                        </span>
+                      {stuckEval?.isStuck && (
+                        <StuckBadge
+                          evaluation={stuckEval}
+                          compact
+                          showFollowUpButton={Boolean(onFollowUpBook)}
+                          onFollowUp={() => setFollowUpModalBook(book)}
+                        />
                       )}
                       {book.adaPertanyaan && (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 inline-flex items-center gap-1">
@@ -1744,6 +1863,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
           onClose={() => setIsAddModalOpen(false)}
           onAddBook={onAddNewBook}
           nextBookNo={books.length > 0 ? Math.max(...books.map((b) => b.no)) + 1 : 1}
+          packageRates={packageRates}
         />
       )}
 
@@ -1757,6 +1877,15 @@ export const BukuTab: React.FC<BukuTabProps> = ({
             if (!reopenModalBook) return false;
             return onReopenBook(reopenModalBook, payload);
           }}
+        />
+      )}
+
+      {/* Modal Tindak Lanjut Buku Stuck */}
+      {onFollowUpBook && (
+        <StuckFollowUpModal
+          book={followUpModalBook}
+          onClose={() => setFollowUpModalBook(null)}
+          onConfirm={(targetBook, reason) => onFollowUpBook(targetBook, reason)}
         />
       )}
     </div>

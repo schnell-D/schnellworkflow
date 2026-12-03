@@ -21,8 +21,20 @@ import {
   SlidersHorizontal,
   ChevronDown,
   Receipt,
+  Calculator,
 } from 'lucide-react';
-import { AuthUser, BookJob, BookLog, LastImportRecord, PaketType, RevisionSettings, TabType } from '../types';
+import {
+  ActivityEntry,
+  AuthUser,
+  BookJob,
+  BookLog,
+  InvoiceRecord,
+  LastImportRecord,
+  PackageRates,
+  PaketType,
+  RevisionSettings,
+  TabType,
+} from '../types';
 import { formatLogDateShort, formatRupiah } from '../utils/formatters';
 import { MOCK_BOOK_JOBS } from '../services/api';
 import {
@@ -42,6 +54,18 @@ import {
   getUnconfiguredRevisionPackages,
   normalizeRevisionSettings,
 } from '../utils/revisionHelpers';
+import {
+  BulkTariffPreviewItem,
+  DEFAULT_PACKAGE_RATES,
+  buildBulkTariffPreviewItems,
+  normalizePackageRates,
+} from '../utils/packagePricingHelpers';
+import {
+  DEFAULT_BATAS_HARI_STUCK,
+  countStuckBooks,
+  normalizeBatasHariStuck,
+} from '../utils/stuckHelpers';
+import { BulkTariffPreviewModal } from './BulkTariffPreviewModal';
 import {
   FULL_TEMPLATE_COLUMNS,
   downloadTemplateXlsx,
@@ -64,7 +88,9 @@ interface AkunTabProps {
   monthlyTarget: number;
   onSaveMonthlyTarget: (target: number) => void;
   books: BookJob[];
+  invoices?: InvoiceRecord[];
   logs?: BookLog[];
+  activity?: ActivityEntry[];
   lastImport?: LastImportRecord | null;
   isRollingBackImport?: boolean;
   customStatuses?: string[];
@@ -76,8 +102,16 @@ interface AkunTabProps {
   onSaveStatusSelesai?: (next: string) => Promise<void> | void;
   batasHariTerlambat?: number;
   onSaveBatasHariTerlambat?: (days: number) => Promise<void> | void;
+  batasHariStuck?: number;
+  onSaveBatasHariStuck?: (days: number) => Promise<void> | void;
+  packageRates?: PackageRates;
+  onSavePackageRates?: (next: PackageRates) => Promise<void> | void;
   revisionSettings?: RevisionSettings;
   onSaveRevisionSettings?: (next: RevisionSettings) => Promise<void> | void;
+  onBulkApplyTariffValues?: (
+    updates: Array<{ book: BookJob; nextNilaiJasa: number }>,
+    reasonLabel: string
+  ) => Promise<boolean>;
   nextInvoiceNumber?: number | null;
   computedNextInvoiceSeq?: number;
   onSaveNextInvoiceNumber?: (nextSeq: number | null) => Promise<void> | void;
@@ -97,7 +131,9 @@ export const AkunTab: React.FC<AkunTabProps> = ({
   monthlyTarget,
   onSaveMonthlyTarget,
   books,
+  invoices = [],
   logs = [],
+  activity = [],
   lastImport = null,
   isRollingBackImport = false,
   customStatuses = [],
@@ -109,8 +145,13 @@ export const AkunTab: React.FC<AkunTabProps> = ({
   onSaveStatusSelesai,
   batasHariTerlambat = DEFAULT_BATAS_HARI_TERLAMBAT,
   onSaveBatasHariTerlambat,
+  batasHariStuck = DEFAULT_BATAS_HARI_STUCK,
+  onSaveBatasHariStuck,
+  packageRates = DEFAULT_PACKAGE_RATES,
+  onSavePackageRates,
   revisionSettings = DEFAULT_REVISION_SETTINGS,
   onSaveRevisionSettings,
+  onBulkApplyTariffValues,
   nextInvoiceNumber = null,
   computedNextInvoiceSeq = 1,
   onSaveNextInvoiceNumber,
@@ -125,19 +166,37 @@ export const AkunTab: React.FC<AkunTabProps> = ({
   const [targetInput, setTargetInput] = useState<number>(monthlyTarget);
   const [batasInput, setBatasInput] = useState<string>(String(batasHariTerlambat));
   const [isEditingBatas, setIsEditingBatas] = useState(false);
+  const normalizedBatasStuck = normalizeBatasHariStuck(batasHariStuck);
+  const [batasStuckInput, setBatasStuckInput] = useState<string>(String(normalizedBatasStuck));
+  const [isEditingBatasStuck, setIsEditingBatasStuck] = useState(false);
   const resolvedNextSeq =
     typeof nextInvoiceNumber === 'number' && nextInvoiceNumber >= 1
       ? Math.trunc(nextInvoiceNumber)
       : Math.max(1, computedNextInvoiceSeq);
   const [isEditingNextInv, setIsEditingNextInv] = useState(false);
   const [nextInvInput, setNextInvInput] = useState<string>(String(resolvedNextSeq));
+  const [draftPackageRates, setDraftPackageRates] = useState<PackageRates>(() =>
+    normalizePackageRates(packageRates)
+  );
   const [draftRevSettings, setDraftRevSettings] = useState<RevisionSettings>(() =>
     normalizeRevisionSettings(revisionSettings)
   );
   const [revSettingsSaved, setRevSettingsSaved] = useState(false);
+  const [bulkPreviewState, setBulkPreviewState] = useState<{
+    mode: 'rate_change' | 'recalculate';
+    title: string;
+    subtitle: string;
+    items: BulkTariffPreviewItem[];
+    shouldSaveDraftRatesOnApply?: boolean;
+  } | null>(null);
+  const [isApplyingBulk, setIsApplyingBulk] = useState(false);
   const [isGroupEditorOpen, setIsGroupEditorOpen] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [confirmRollback, setConfirmRollback] = useState(false);
+
+  React.useEffect(() => {
+    setDraftPackageRates(normalizePackageRates(packageRates));
+  }, [packageRates]);
 
   React.useEffect(() => {
     setDraftRevSettings(normalizeRevisionSettings(revisionSettings));
@@ -149,6 +208,10 @@ export const AkunTab: React.FC<AkunTabProps> = ({
     }
   }, [resolvedNextSeq, isEditingNextInv]);
 
+  const normalizedSavedRates = React.useMemo(
+    () => normalizePackageRates(packageRates),
+    [packageRates]
+  );
   const normalizedSavedRev = React.useMemo(
     () => normalizeRevisionSettings(revisionSettings),
     [revisionSettings]
@@ -156,6 +219,10 @@ export const AkunTab: React.FC<AkunTabProps> = ({
   const unconfiguredRevPackages = React.useMemo(
     () => getUnconfiguredRevisionPackages(normalizedSavedRev),
     [normalizedSavedRev]
+  );
+  const hasRatesChanges = React.useMemo(
+    () => PAKET_LIST.some((p) => draftPackageRates[p] !== normalizedSavedRates[p]),
+    [draftPackageRates, normalizedSavedRates]
   );
   const hasRevSettingsChanges = React.useMemo(
     () =>
@@ -166,6 +233,7 @@ export const AkunTab: React.FC<AkunTabProps> = ({
       ),
     [draftRevSettings, normalizedSavedRev]
   );
+  const hasPackageSettingsChanges = hasRatesChanges || hasRevSettingsChanges;
 
   const allStatuses = React.useMemo(() => {
     const combined = buildCombinedStatusList(customStatuses);
@@ -183,7 +251,17 @@ export const AkunTab: React.FC<AkunTabProps> = ({
     .filter((b) => b.statusBayar === 'Lunas')
     .reduce((sum, b) => sum + b.nilaiJasa, 0);
   const totalNominal = books.reduce((sum, b) => sum + b.nilaiJasa, 0);
-  const stuckCount = books.filter((b) => b.stuck === 'Ya').length;
+  const stuckCount = React.useMemo(
+    () =>
+      countStuckBooks(books, {
+        logs,
+        activity,
+        statusSelesai,
+        statusGroupOverrides,
+        batasHariStuck: normalizedBatasStuck,
+      }),
+    [books, logs, activity, statusSelesai, statusGroupOverrides, normalizedBatasStuck]
+  );
 
   const handleSaveTarget = (e: React.FormEvent) => {
     e.preventDefault();
@@ -474,6 +552,73 @@ export const AkunTab: React.FC<AkunTabProps> = ({
             )}
           </div>
 
+          {/* Batas Stuck (hari) */}
+          <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-rose-600" />
+                <span>Batas Stuck (hari)</span>
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Buku yang belum Finish ditandai <strong>Stuck</strong> bila tidak ada aktivitas baru selama lebih dari batas hari ini (bawaan: 7 hari)
+              </div>
+            </div>
+
+            {isEditingBatasStuck ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const val = normalizeBatasHariStuck(
+                    parseInt(batasStuckInput, 10) || DEFAULT_BATAS_HARI_STUCK
+                  );
+                  onSaveBatasHariStuck?.(val);
+                  setIsEditingBatasStuck(false);
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={365}
+                  value={batasStuckInput}
+                  onChange={(e) => setBatasStuckInput(e.target.value.replace(/[^0-9]/g, ''))}
+                  className="w-20 min-h-[44px] px-3 py-1.5 rounded-xl border border-blue-500 bg-white dark:bg-slate-800 text-base sm:text-sm font-extrabold text-slate-900 dark:text-white text-center focus:outline-none tabular-nums"
+                  autoFocus
+                />
+                <button
+                  type="submit"
+                  className="min-h-[44px] px-3 py-1.5 bg-blue-600 text-white font-bold text-xs rounded-xl hover:bg-blue-700"
+                >
+                  Simpan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsEditingBatasStuck(false)}
+                  className="min-h-[44px] px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-xs rounded-xl"
+                >
+                  Batal
+                </button>
+              </form>
+            ) : (
+              <div className="flex items-center gap-3">
+                <span className="text-base font-extrabold text-rose-600 dark:text-rose-400 tabular-nums">
+                  {normalizedBatasStuck} Hari
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBatasStuckInput(String(normalizedBatasStuck));
+                    setIsEditingBatasStuck(true);
+                  }}
+                  className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200"
+                >
+                  Ubah
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Nomor Invoice Berikutnya */}
           <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -558,38 +703,92 @@ export const AkunTab: React.FC<AkunTabProps> = ({
             )}
           </div>
 
-          {/* Batas Revisi Gratis & Biaya Revisi Tambahan per Paket */}
+          {/* Tarif & Aturan Paket (Satu-satunya sumber tarif & aturan revisi per paket) */}
           <div className="py-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
               <div>
                 <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
                   <MessageSquareText className="w-4 h-4 text-orange-500" />
-                  <span>Batas Revisi Gratis &amp; Biaya Tambahan per Paket</span>
+                  <span>Tarif &amp; Aturan Paket</span>
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Menghitung catatan jenis Revisi (R) dari Penulis (P), Editor (E), Coped (C), atau Penerbit (N). Bawaan batas gratis: 3 kali.
+                  Satu-satunya sumber tarif per halaman, batas revisi gratis (bawaan 3), dan biaya revisi tambahan per paket. Menghitung catatan Revisi (R) dari Penulis (P), Editor (E), Coped (C), atau Penerbit (N).
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={!onSaveRevisionSettings || !hasRevSettingsChanges}
-                onClick={() => {
-                  const clean = normalizeRevisionSettings(draftRevSettings);
-                  setDraftRevSettings(clean);
-                  onSaveRevisionSettings?.(clean);
-                  setRevSettingsSaved(true);
-                  setTimeout(() => setRevSettingsSaved(false), 2000);
-                }}
-                className={`min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-colors ${
-                  revSettingsSaved
-                    ? 'bg-emerald-600 text-white'
-                    : hasRevSettingsChanges
-                    ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
-                }`}
-              >
-                {revSettingsSaved ? 'Tersimpan' : 'Simpan Pengaturan Revisi'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onBulkApplyTariffValues && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const activeRates = normalizePackageRates(draftPackageRates);
+                      const items = buildBulkTariffPreviewItems(
+                        books,
+                        invoices,
+                        normalizedSavedRates,
+                        activeRates,
+                        'recalculate'
+                      );
+                      setBulkPreviewState({
+                        mode: 'recalculate',
+                        title: 'Hitung Ulang Semua Buku Belum Ditagih',
+                        subtitle:
+                          'Menyamakan nilai jasa semua buku berstatus Belum Ditagih (selain buku Harga khusus) dengan tarif paket aktif. Buku yang sudah ditagih atau punya invoice tidak disentuh.',
+                        items,
+                        shouldSaveDraftRatesOnApply: hasRatesChanges,
+                      });
+                    }}
+                    className="min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <Calculator className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>Hitung ulang semua yang belum ditagih</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={(!onSaveRevisionSettings && !onSavePackageRates) || !hasPackageSettingsChanges}
+                  onClick={() => {
+                    const prevRates = normalizedSavedRates;
+                    const cleanRates = normalizePackageRates(draftPackageRates);
+                    const cleanRev = normalizeRevisionSettings(draftRevSettings);
+                    setDraftPackageRates(cleanRates);
+                    setDraftRevSettings(cleanRev);
+                    onSavePackageRates?.(cleanRates);
+                    onSaveRevisionSettings?.(cleanRev);
+                    setRevSettingsSaved(true);
+                    setTimeout(() => setRevSettingsSaved(false), 2000);
+
+                    const rateChanged = PAKET_LIST.some((p) => prevRates[p] !== cleanRates[p]);
+                    if (rateChanged && onBulkApplyTariffValues) {
+                      const items = buildBulkTariffPreviewItems(
+                        books,
+                        invoices,
+                        prevRates,
+                        cleanRates,
+                        'rate_change'
+                      );
+                      if (items.length > 0) {
+                        setBulkPreviewState({
+                          mode: 'rate_change',
+                          title: 'Terapkan ke buku yang belum ditagih?',
+                          subtitle:
+                            'Tarif paket telah diperbarui. Berikut daftar buku belum ditagih (non-Harga khusus) yang nilai jasanya sebelumnya mengikuti tarif lama:',
+                          items,
+                        });
+                      }
+                    }
+                  }}
+                  className={`min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-colors ${
+                    revSettingsSaved
+                      ? 'bg-emerald-600 text-white'
+                      : hasPackageSettingsChanges
+                      ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  {revSettingsSaved ? 'Tersimpan' : 'Simpan Pengaturan Paket'}
+                </button>
+              </div>
             </div>
 
             {unconfiguredRevPackages.length > 0 && (
@@ -602,6 +801,7 @@ export const AkunTab: React.FC<AkunTabProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {PAKET_LIST.map((paket: PaketType) => {
                 const cfg = draftRevSettings[paket];
+                const tarifPerHalaman = draftPackageRates[paket] ?? DEFAULT_PACKAGE_RATES[paket];
                 return (
                   <div
                     key={paket}
@@ -613,9 +813,37 @@ export const AkunTab: React.FC<AkunTabProps> = ({
                       </span>
                       {cfg.biayaPerRevisi === 0 && (
                         <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                          Rp0
+                          Revisi Rp0
                         </span>
                       )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor={`pkg-tarif-${paket}`}
+                        className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1"
+                      >
+                        Tarif per Halaman (Rp)
+                      </label>
+                      <input
+                        id={`pkg-tarif-${paket}`}
+                        type="text"
+                        inputMode="numeric"
+                        value={tarifPerHalaman === 0 ? '' : String(tarifPerHalaman)}
+                        placeholder={String(DEFAULT_PACKAGE_RATES[paket])}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/[^0-9]/g, '');
+                          const parsed = raw ? parseInt(raw, 10) : 0;
+                          setDraftPackageRates((prev) => ({
+                            ...prev,
+                            [paket]: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
+                          }));
+                        }}
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-base sm:text-xs font-bold text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 block tabular-nums">
+                        {formatRupiah(tarifPerHalaman)} / halaman
+                      </span>
                     </div>
 
                     <div>
@@ -1130,6 +1358,43 @@ export const AkunTab: React.FC<AkunTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal Pratinjau Hitung Ulang / Terapkan Tarif Massal */}
+      <BulkTariffPreviewModal
+        isOpen={bulkPreviewState !== null}
+        title={bulkPreviewState?.title || ''}
+        subtitle={bulkPreviewState?.subtitle || ''}
+        items={bulkPreviewState?.items || []}
+        isApplying={isApplyingBulk}
+        onClose={() => {
+          if (!isApplyingBulk) setBulkPreviewState(null);
+        }}
+        onApply={async () => {
+          if (!bulkPreviewState || !onBulkApplyTariffValues) return;
+          setIsApplyingBulk(true);
+          if (bulkPreviewState.shouldSaveDraftRatesOnApply) {
+            const cleanRates = normalizePackageRates(draftPackageRates);
+            const cleanRev = normalizeRevisionSettings(draftRevSettings);
+            onSavePackageRates?.(cleanRates);
+            onSaveRevisionSettings?.(cleanRev);
+          }
+          const reasonLabel =
+            bulkPreviewState.mode === 'rate_change'
+              ? 'Pembaruan tarif paket'
+              : 'Hitung ulang semua yang belum ditagih';
+          const ok = await onBulkApplyTariffValues(
+            bulkPreviewState.items.map((it) => ({
+              book: it.book,
+              nextNilaiJasa: it.newNilaiJasa,
+            })),
+            reasonLabel
+          );
+          setIsApplyingBulk(false);
+          if (ok) {
+            setBulkPreviewState(null);
+          }
+        }}
+      />
     </div>
   );
 };

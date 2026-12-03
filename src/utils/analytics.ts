@@ -1,4 +1,5 @@
 import { BookJob, InvoiceRecord, StatusProgresType, PaketType } from '../types';
+import { StatusGroupKey, resolveStatusGroup } from '../config/masterData';
 import { computeDaysInStatus } from './bookHelpers';
 import {
   CompletionDateResolveOptions,
@@ -13,10 +14,16 @@ import {
   getInvoiceDibayarMonthKey,
   getIsoMonthKey,
 } from './monthlyMetrics';
+import {
+  BookStuckEvaluation,
+  buildStuckEvaluationMap,
+} from './stuckHelpers';
 
 export interface SharedAnalyticsOptions extends CompletionDateResolveOptions {
   invoices?: InvoiceRecord[];
   legacyInvoiceTglKirim?: Record<string, string>;
+  statusGroupOverrides?: Record<string, StatusGroupKey>;
+  batasHariStuck?: number;
 }
 
 export interface MonthOption {
@@ -449,7 +456,7 @@ export function computeMonthlyIncome(
   });
 }
 
-export type AttentionReason = 'stuck' | 'siap_ditagih' | 'piutang' | 'waiting';
+export type AttentionReason = 'stuck' | 'masalah' | 'siap_ditagih' | 'piutang' | 'waiting';
 
 export interface AttentionItem {
   book: BookJob;
@@ -457,29 +464,42 @@ export interface AttentionItem {
   reasonLabel: string;
   metricLabel: string;
   priority: number;
+  stuckEvaluation?: BookStuckEvaluation;
 }
 
 /**
  * Mengambil daftar buku prioritas untuk bagian "Perlu Perhatian" di Dashboard:
- * 1. Buku Stuck / Masalah saat Kor penulis
- * 2. Buku selesai namun Belum Ditagih (Siap Ditagih)
- * 3. Piutang belum dibayar tertua
- * 4. Buku aktif yang menunggu paling lama (>= 7 hari di status saat ini)
+ * 1. Buku Stuck (memakai fungsi bersama evaluateBookStuck)
+ * 2. Buku berstatus kelompok Masalah yang belum termasuk Stuck
+ * 3. Buku selesai namun Belum Ditagih (Siap Ditagih)
+ * 4. Piutang belum dibayar tertua
+ * 5. Buku aktif yang menunggu paling lama (>= 7 hari di status saat ini)
  */
 export function computeAttentionItems(
   books: BookJob[],
-  limit = 5
+  limit = 5,
+  options?: SharedAnalyticsOptions
 ): { items: AttentionItem[]; totalCount: number } {
   const candidates: AttentionItem[] = [];
   const seenKeys = new Set<string>();
 
   const getKey = (b: BookJob) => b.id || `no-${b.no}`;
+  const stuckMap = buildStuckEvaluationMap(books, {
+    logs: options?.logs,
+    activity: options?.activity,
+    statusSelesai: options?.statusSelesai,
+    statusGroupOverrides: options?.statusGroupOverrides,
+    batasHariStuck: options?.batasHariStuck,
+  });
 
-  // 1. Stuck atau Masalah saat Kor penulis
+  // 1. Buku Stuck (fungsi bersama)
   books
-    .filter((b) => b.stuck === 'Ya' || b.statusProgres === 'Masalah saat Kor penulis')
-    .sort((a, b) => b.hariBerjalan - a.hariBerjalan)
-    .forEach((b) => {
+    .map((b) => ({ book: b, stuckEval: stuckMap.get(b.id || `no_${b.no}`) }))
+    .filter((entry): entry is { book: BookJob; stuckEval: BookStuckEvaluation } =>
+      Boolean(entry.stuckEval?.isStuck)
+    )
+    .sort((a, b) => b.stuckEval.inactiveDays - a.stuckEval.inactiveDays)
+    .forEach(({ book: b, stuckEval }) => {
       const key = getKey(b);
       if (seenKeys.has(key)) return;
       seenKeys.add(key);
@@ -487,14 +507,40 @@ export function computeAttentionItems(
         book: b,
         reason: 'stuck',
         reasonLabel: 'Stuck',
-        metricLabel: `${Math.max(1, b.hariBerjalan)} hr berjalan`,
+        metricLabel: stuckEval.chipText,
         priority: 1,
+        stuckEvaluation: stuckEval,
       });
     });
 
-  // 2. Siap Ditagih (Selesai & Belum Ditagih)
+  // 2. Masalah saat proses (bila belum terhitung Stuck)
   books
-    .filter((b) => b.statusProgres === 'Selesai' && b.statusBayar === 'Belum Ditagih')
+    .filter(
+      (b) =>
+        !isBookCompletedStatus(b.statusProgres, options?.statusSelesai) &&
+        resolveStatusGroup(b.statusProgres, options?.statusGroupOverrides) === 'masalah'
+    )
+    .sort((a, b) => b.hariBerjalan - a.hariBerjalan)
+    .forEach((b) => {
+      const key = getKey(b);
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      candidates.push({
+        book: b,
+        reason: 'masalah',
+        reasonLabel: 'Masalah',
+        metricLabel: `${Math.max(1, b.hariBerjalan)} hr berjalan`,
+        priority: 2,
+      });
+    });
+
+  // 3. Siap Ditagih (Selesai & Belum Ditagih)
+  books
+    .filter(
+      (b) =>
+        isBookCompletedStatus(b.statusProgres, options?.statusSelesai) &&
+        b.statusBayar === 'Belum Ditagih'
+    )
     .sort((a, b) => b.nilaiJasa - a.nilaiJasa)
     .forEach((b) => {
       const key = getKey(b);
@@ -505,11 +551,11 @@ export function computeAttentionItems(
         reason: 'siap_ditagih',
         reasonLabel: 'Siap Ditagih',
         metricLabel: `Rp${Math.round(b.nilaiJasa).toLocaleString('id-ID')}`,
-        priority: 2,
+        priority: 3,
       });
     });
 
-  // 3. Piutang Tertua (Belum Dibayar)
+  // 4. Piutang Tertua (Belum Dibayar)
   books
     .filter((b) => b.statusBayar === 'Belum Dibayar')
     .sort((a, b) => b.umurPiutang - a.umurPiutang)
@@ -522,13 +568,13 @@ export function computeAttentionItems(
         reason: 'piutang',
         reasonLabel: 'Piutang',
         metricLabel: b.umurPiutang > 0 ? `Piutang ${b.umurPiutang} hr` : `Rp${Math.round(b.nilaiJasa).toLocaleString('id-ID')}`,
-        priority: 3,
+        priority: 4,
       });
     });
 
-  // 4. Buku aktif menunggu paling lama (>= 7 hari di status ini)
+  // 5. Buku aktif menunggu paling lama (>= 7 hari di status ini)
   books
-    .filter((b) => b.statusProgres !== 'Selesai')
+    .filter((b) => !isBookCompletedStatus(b.statusProgres, options?.statusSelesai))
     .map((b) => ({ book: b, days: computeDaysInStatus(b) }))
     .filter(({ days }) => days >= 7)
     .sort((a, b) => b.days - a.days)
@@ -541,7 +587,7 @@ export function computeAttentionItems(
         reason: 'waiting',
         reasonLabel: 'Menunggu lama',
         metricLabel: `${days} hr di status ini`,
-        priority: 4,
+        priority: 5,
       });
     });
 

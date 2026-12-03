@@ -3,9 +3,11 @@
  * Tidak menyimpan token, API key rahasia, atau data pribadi (nama/email/foto) di localStorage.
  */
 
-import { RevisionNote, RevisionSettings } from '../types';
+import { PackageRates, RevisionNote, RevisionSettings } from '../types';
 import { saveUserCloudData, SyncedUserData } from '../services/firebase';
 import { normalizeRevisionSettings } from './revisionHelpers';
+import { DEFAULT_PACKAGE_RATES, normalizePackageRates } from './packagePricingHelpers';
+import { DEFAULT_BATAS_HARI_STUCK, normalizeBatasHariStuck } from './stuckHelpers';
 
 /**
  * Membaca nilai dari localStorage secara aman dengan try/catch
@@ -153,26 +155,19 @@ export function setSavedTheme(isDark: boolean): void {
 /**
  * Tarif Paket Layout per Halaman (untuk fitur Estimasi Biaya Layout Buku)
  */
-export interface PackageRates {
-  Basic: number;
-  Standart: number;
-  Premium: number;
-}
-
-export const DEFAULT_PACKAGE_RATES: PackageRates = {
-  Basic: 2500,
-  Standart: 4000,
-  Premium: 5000,
-};
+export type { PackageRates };
+export { DEFAULT_PACKAGE_RATES };
 
 export function getUserPackageRates(uid: string): PackageRates {
-  return getUserItem<PackageRates>(uid, 'schnell_package_rates', DEFAULT_PACKAGE_RATES);
+  const raw = getUserItem<PackageRates | null>(uid, 'schnell_package_rates', null);
+  return normalizePackageRates(raw);
 }
 
 export function setUserPackageRates(uid: string, rates: PackageRates): void {
-  setUserItem<PackageRates>(uid, 'schnell_package_rates', rates);
+  const normalized = normalizePackageRates(rates);
+  setUserItem<PackageRates>(uid, 'schnell_package_rates', normalized);
   if (uid) {
-    saveUserCloudData(uid, { packageRates: rates }).catch((err) =>
+    saveUserCloudData(uid, { packageRates: normalized }).catch((err) =>
       console.warn('Gagal sinkron packageRates ke Firestore:', err)
     );
   }
@@ -193,6 +188,24 @@ export function setUserRevisionSettings(uid: string, settings: RevisionSettings)
   }
 }
 
+export function getUserBatasHariStuck(
+  uid: string,
+  defaultDays = DEFAULT_BATAS_HARI_STUCK
+): number {
+  const raw = getUserItem<number | null>(uid, 'schnell_batas_hari_stuck', null);
+  return raw === null || raw === undefined ? defaultDays : normalizeBatasHariStuck(raw);
+}
+
+export function setUserBatasHariStuck(uid: string, days: number): void {
+  const normalized = normalizeBatasHariStuck(days);
+  setUserItem<number>(uid, 'schnell_batas_hari_stuck', normalized);
+  if (uid) {
+    saveUserCloudData(uid, { batasHariStuck: normalized }).catch((err) =>
+      console.warn('Gagal sinkron batasHariStuck ke Firestore:', err)
+    );
+  }
+}
+
 /**
  * Menerapkan pengaturan cloud Firestore ke cache preferensi lokal
  */
@@ -202,7 +215,11 @@ export function applyCloudUserData(uid: string, data: SyncedUserData): void {
     setUserItem<number>(uid, 'rgp_monthly_target', data.monthlyTarget);
   }
   if (data.packageRates !== undefined && data.packageRates !== null) {
-    setUserItem<PackageRates>(uid, 'schnell_package_rates', data.packageRates);
+    setUserItem<PackageRates>(
+      uid,
+      'schnell_package_rates',
+      normalizePackageRates(data.packageRates)
+    );
   }
   if (data.revisionSettings !== undefined && data.revisionSettings !== null) {
     setUserItem<RevisionSettings>(
@@ -234,6 +251,9 @@ export function applyCloudUserData(uid: string, data: SyncedUserData): void {
   }
   if (data.batasHariTerlambat !== undefined) {
     setUserItem(uid, 'schnell_batas_hari_terlambat', data.batasHariTerlambat);
+  }
+  if (data.batasHariStuck !== undefined) {
+    setUserItem(uid, 'schnell_batas_hari_stuck', normalizeBatasHariStuck(data.batasHariStuck));
   }
   if (data.bukuViewMode) {
     setUserItem(uid, 'schnell_buku_view_mode', data.bukuViewMode);

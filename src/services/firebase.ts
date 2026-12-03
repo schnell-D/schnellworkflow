@@ -420,6 +420,7 @@ export interface SyncedUserData {
   statusDiSaya?: string[];
   statusSelesai?: string;
   batasHariTerlambat?: number;
+  batasHariStuck?: number;
   bukuViewMode?: 'daftar' | 'kartu';
   nextInvoiceNumber?: number | null;
   legacyInvoiceTglKirim?: Record<string, string>;
@@ -469,7 +470,11 @@ export async function saveUserCloudData(
     }
   }
   if (data.packageRates !== undefined) {
-    payload.packageRates = data.packageRates;
+    payload.packageRates = {
+      Basic: Math.max(0, Math.round(Number(data.packageRates.Basic ?? 2500) || 0)),
+      Standart: Math.max(0, Math.round(Number(data.packageRates.Standart ?? 4000) || 0)),
+      Premium: Math.max(0, Math.round(Number(data.packageRates.Premium ?? 5000) || 0)),
+    };
   }
   if (data.revisionSettings !== undefined) {
     payload.revisionSettings = normalizeRevisionSettings(data.revisionSettings);
@@ -496,6 +501,12 @@ export async function saveUserCloudData(
     const batas = Number(data.batasHariTerlambat);
     if (!Number.isNaN(batas) && batas >= 1 && batas <= 365) {
       payload.batasHariTerlambat = Math.round(batas);
+    }
+  }
+  if (data.batasHariStuck !== undefined) {
+    const batasStuck = Number(data.batasHariStuck);
+    if (!Number.isNaN(batasStuck) && batasStuck >= 1 && batasStuck <= 365) {
+      payload.batasHariStuck = Math.round(batasStuck);
     }
   }
   if (data.bukuViewMode !== undefined) {
@@ -609,7 +620,7 @@ export function subscribeUserLogs(
       logsCol,
       (snapshot) => {
         const list: BookLog[] = snapshot.docs.map((docSnap) => {
-          const data = docSnap.data() as Partial<BookLog>;
+          const data = docSnap.data({ serverTimestamps: 'estimate' }) as Partial<BookLog>;
           return {
             id: docSnap.id,
             bookId: String(data.bookId || ''),

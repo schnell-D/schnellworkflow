@@ -24,6 +24,7 @@ import {
   Minus,
   Plus,
   RotateCcw,
+  Calculator,
 } from 'lucide-react';
 import {
   ActivityEntry,
@@ -31,6 +32,7 @@ import {
   BookLog,
   LogJenisType,
   LogStatusType,
+  PackageRates,
   RevisionSettings,
   StatusProgresType,
   StatusBayarType,
@@ -82,10 +84,23 @@ import {
   getRevisionExceedWarningForCreate,
   getRevisionExceedWarningForEdit,
 } from '../utils/revisionHelpers';
+import {
+  DEFAULT_PACKAGE_RATES,
+  computeBookTariffCalculation,
+  willGainFirstCountedRevisionForCreate,
+  willGainFirstCountedRevisionForEdit,
+} from '../utils/packagePricingHelpers';
+import {
+  DEFAULT_BATAS_HARI_STUCK,
+  evaluateBookStuck,
+} from '../utils/stuckHelpers';
 import { LogFormModal } from './LogFormModal';
 import { RevisionChip } from './RevisionChip';
 import { RevisionLimitConfirmModal } from './RevisionLimitConfirmModal';
 import { ReopenBookModal, ReopenBookPayload } from './ReopenBookModal';
+import { BasicUpgradeModal, BasicUpgradePromptState } from './BasicUpgradeModal';
+import { StuckBadge } from './StuckBadge';
+import { StuckFollowUpModal } from './StuckFollowUpModal';
 
 export type DetailTabType = 'progres' | 'naskah' | 'produksi' | 'catatan';
 
@@ -96,7 +111,9 @@ interface BookDetailPageProps {
   customStatuses?: string[];
   statusGroupOverrides?: Record<string, StatusGroupKey>;
   statusSelesai?: string;
+  batasHariStuck?: number;
   revisionSettings?: RevisionSettings;
+  packageRates?: PackageRates;
   isLoading?: boolean;
   initialTab?: DetailTabType;
   onTabChange?: (tab: DetailTabType) => void;
@@ -121,6 +138,7 @@ interface BookDetailPageProps {
     book: BookJob,
     payload: ReopenBookPayload
   ) => Promise<boolean> | boolean | Promise<void> | void;
+  onFollowUpBook?: (book: BookJob, reason: string) => Promise<boolean> | boolean;
   onAddTagihanTambahan?: (
     book: BookJob,
     payload: { nominal: number; keterangan: string }
@@ -142,7 +160,9 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
   customStatuses = [],
   statusGroupOverrides = {},
   statusSelesai = DEFAULT_STATUS_SELESAI,
+  batasHariStuck = DEFAULT_BATAS_HARI_STUCK,
   revisionSettings = DEFAULT_REVISION_SETTINGS,
+  packageRates = DEFAULT_PACKAGE_RATES,
   isLoading = false,
   initialTab = 'progres',
   onTabChange,
@@ -156,6 +176,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
   onDeleteBookLog,
   onMarkAllBookLogsDone,
   onReopenBook,
+  onFollowUpBook,
   onAddTagihanTambahan,
   currentUid = '',
 }) => {
@@ -207,7 +228,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     book ? book.halamanAwal : 0
   );
   const [draftHalamanFinal, setDraftHalamanFinal] = useState<number>(
-    book ? book.halamanFinal || book.halamanAwal : 0
+    book ? book.halamanFinal || 0 : 0
   );
   const [draftTglTerima, setDraftTglTerima] = useState<string>(book?.tglTerima || '');
   const [draftKodeProduksi, setDraftKodeProduksi] = useState<string>(
@@ -236,6 +257,9 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
   // Draft Pembayaran & Invoice
   const [draftNilaiJasa, setDraftNilaiJasa] = useState<string>(
     book ? String(book.nilaiJasa || 0) : '0'
+  );
+  const [draftHargaKhusus, setDraftHargaKhusus] = useState<boolean>(
+    Boolean(book?.hargaKhusus)
   );
   const [draftStatusBayar, setDraftStatusBayar] = useState<StatusBayarType>(
     book?.statusBayar || 'Belum Ditagih'
@@ -294,9 +318,13 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
   const [saveErrorText, setSaveErrorText] = useState<string | null>(null);
   const [isDeletingBook, setIsDeletingBook] = useState(false);
   const [isSavingTglSelesai, setIsSavingTglSelesai] = useState(false);
+  const [isEditingUpdateTerakhir, setIsEditingUpdateTerakhir] = useState(false);
+  const [updateTerakhirInput, setUpdateTerakhirInput] = useState<string>('');
+  const [isSavingUpdateTerakhir, setIsSavingUpdateTerakhir] = useState(false);
   const [isSavingRevisiAdjustment, setIsSavingRevisiAdjustment] = useState(false);
   const [showRevisionBreakdown, setShowRevisionBreakdown] = useState(true);
   const [isReopenModalOpen, setIsReopenModalOpen] = useState(false);
+  const [isFollowUpModalOpen, setIsFollowUpModalOpen] = useState(false);
   const [isExtraBillingFormOpen, setIsExtraBillingFormOpen] = useState(false);
   const [extraNominalInput, setExtraNominalInput] = useState<string>('0');
   const [extraKeteranganInput, setExtraKeteranganInput] = useState<string>('Koreksi pasca-final');
@@ -304,6 +332,10 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
   const [revisionConfirmState, setRevisionConfirmState] = useState<{
     warning: RevisionExceedWarning;
     resolve: (confirmed: boolean) => void;
+  } | null>(null);
+  const [basicUpgradeState, setBasicUpgradeState] = useState<{
+    prompt: BasicUpgradePromptState;
+    resolve: (upgrade: boolean) => void;
   } | null>(null);
 
   const availableStatuses = useMemo(
@@ -357,7 +389,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       setDraftStatusProgres(book.statusProgres);
       setDraftPaket(book.paket);
       const halAwal = book.halamanAwal || 0;
-      const hal = book.halamanFinal || halAwal;
+      const hal = book.halamanFinal || 0;
       setDraftHalamanAwal(halAwal);
       setHalamanAwalInput(String(halAwal));
       setDraftHalamanFinal(hal);
@@ -378,6 +410,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       setDraftAdaPertanyaan(Boolean(book.adaPertanyaan));
 
       setDraftNilaiJasa(String(book.nilaiJasa || 0));
+      setDraftHargaKhusus(Boolean(book.hargaKhusus));
       setDraftStatusBayar(book.statusBayar || 'Belum Ditagih');
       setDraftNoInvoice(book.noInvoice || '');
       setDraftTglInvoice(book.tglInvoice || '');
@@ -412,6 +445,9 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       setConfirmDeleteBook(false);
       setShowUnsavedDialog(false);
       setIsReopenModalOpen(false);
+      setIsFollowUpModalOpen(false);
+      setIsEditingUpdateTerakhir(false);
+      setUpdateTerakhirInput(book.updateTerakhir || '');
       setIsExtraBillingFormOpen(false);
       setExtraNominalInput('0');
       setExtraKeteranganInput('Koreksi pasca-final');
@@ -433,6 +469,12 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     setDraftTglInvoice(book.tglInvoice || '');
     setDraftNoInvoice(book.noInvoice || '');
   }, [book?.statusBayar, book?.tglDibayar, book?.tglInvoice, book?.noInvoice]);
+
+  useEffect(() => {
+    if (!book) return;
+    setDraftPaket(book.paket);
+    setDraftHargaKhusus(Boolean(book.hargaKhusus));
+  }, [book?.paket, book?.hargaKhusus]);
 
   useEffect(() => {
     if (!book) return;
@@ -475,7 +517,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       draftPenulis.trim() !== book.penulis.trim() ||
       draftPaket !== book.paket ||
       draftHalamanAwal !== (book.halamanAwal || 0) ||
-      draftHalamanFinal !== (book.halamanFinal || book.halamanAwal) ||
+      draftHalamanFinal !== (book.halamanFinal || 0) ||
       (draftTglTerima || '') !== (book.tglTerima || '') ||
       draftKodeProduksi.trim() !==
         (book.kodeProduksi || `PRD-2026-${String(book.no).padStart(3, '0')}`).trim() ||
@@ -486,6 +528,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       draftCatatanBiaya.trim() !== (book.catatanBiaya || '').trim() ||
       draftCatatanLain.trim() !== (book.catatanLain || '').trim() ||
       parsedNilaiJasa !== (book.nilaiJasa || 0) ||
+      draftHargaKhusus !== Boolean(book.hargaKhusus) ||
       draftStatusBayar !== (book.statusBayar || 'Belum Ditagih') ||
       draftNoInvoice.trim() !== (book.noInvoice || '').trim() ||
       (draftTglInvoice || '') !== (book.tglInvoice || '') ||
@@ -508,6 +551,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     draftCatatanBiaya,
     draftCatatanLain,
     draftNilaiJasa,
+    draftHargaKhusus,
     draftStatusBayar,
     draftNoInvoice,
     draftTglInvoice,
@@ -539,6 +583,31 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     });
   }, [book, activity, bookLogs, statusSelesai]);
 
+  const stuckEvaluation = useMemo(() => {
+    if (!book) return null;
+    return evaluateBookStuck(
+      {
+        ...book,
+        statusProgres: draftStatusProgres,
+      },
+      {
+        logsForBook: bookLogs,
+        activity,
+        statusSelesai,
+        statusGroupOverrides,
+        batasHariStuck,
+      }
+    );
+  }, [
+    book,
+    draftStatusProgres,
+    bookLogs,
+    activity,
+    statusSelesai,
+    statusGroupOverrides,
+    batasHariStuck,
+  ]);
+
   const revisionExplanation = useMemo(() => {
     if (!book) return null;
     return explainBookRevisionCalculation(
@@ -547,6 +616,30 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       revisionSettings
     );
   }, [book, draftPaket, bookLogs, revisionSettings]);
+
+  const parsedDraftNilaiJasa = parseInt(draftNilaiJasa.replace(/[^0-9]/g, ''), 10) || 0;
+  const detailTariffCalc = useMemo(
+    () =>
+      computeBookTariffCalculation(
+        {
+          paket: draftPaket,
+          halamanFinal: draftHalamanFinal,
+          halamanAwal: draftHalamanAwal,
+          estimasiHalaman: draftHalamanAwal,
+          nilaiJasa: parsedDraftNilaiJasa,
+          hargaKhusus: draftHargaKhusus,
+        },
+        packageRates
+      ),
+    [
+      draftPaket,
+      draftHalamanFinal,
+      draftHalamanAwal,
+      parsedDraftNilaiJasa,
+      draftHargaKhusus,
+      packageRates,
+    ]
+  );
 
   const revisionInfo = revisionExplanation?.info ?? null;
 
@@ -598,6 +691,15 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     if (!warning) return Promise.resolve(true);
     return new Promise((resolve) => {
       setRevisionConfirmState({ warning, resolve });
+    });
+  };
+
+  const requestBasicUpgradeConfirm = (target: BookJob): Promise<boolean> => {
+    return new Promise((resolve) => {
+      setBasicUpgradeState({
+        prompt: { bookNo: target.no, bookJudul: target.judul },
+        resolve,
+      });
     });
   };
 
@@ -784,6 +886,24 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     }
   };
 
+  const handleSaveUpdateTerakhir = async (nextValue: string) => {
+    if (!book || isSavingUpdateTerakhir) return;
+    const cleaned = nextValue.trim();
+    const targetVal = cleaned || null;
+    setIsSavingUpdateTerakhir(true);
+    setSaveState('saving');
+    setSaveErrorText(null);
+    const ok = await onUpdateBook(book, { updateTerakhir: targetVal });
+    setIsSavingUpdateTerakhir(false);
+    if (ok) {
+      setIsEditingUpdateTerakhir(false);
+      setSaveState('saved');
+    } else {
+      setSaveState('error');
+      setSaveErrorText('Gagal menyimpan tanggal Update ke Firestore. Silakan coba lagi.');
+    }
+  };
+
   const persistKelengkapanNow = async (nextChecked: string[], prevChecked: string[]) => {
     if (!book) return;
     setSaveState('saving');
@@ -866,13 +986,13 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     if (e) e.preventDefault();
     const parsedFinal = parseInt(halamanInput, 10);
     const parsedAwal = parseInt(halamanAwalInput, 10);
-    if (!isNaN(parsedFinal) && parsedFinal > 0) {
+    if (!isNaN(parsedFinal) && parsedFinal >= 0) {
       setDraftHalamanFinal(parsedFinal);
     }
     if (!isNaN(parsedAwal) && parsedAwal >= 0) {
       setDraftHalamanAwal(parsedAwal);
     }
-    if ((!isNaN(parsedFinal) && parsedFinal > 0) || (!isNaN(parsedAwal) && parsedAwal >= 0)) {
+    if ((!isNaN(parsedFinal) && parsedFinal >= 0) || (!isNaN(parsedAwal) && parsedAwal >= 0)) {
       setIsEditingHalaman(false);
     }
   };
@@ -935,6 +1055,12 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     const confirmed = await requestRevisionExceedConfirm(warning);
     if (!confirmed) return;
 
+    const shouldAskBasicUpgrade = willGainFirstCountedRevisionForCreate(
+      { paket: draftPaket },
+      bookLogs,
+      { jenis: parsed.jenis, dari: parsed.dari, isi: parsed.isi }
+    );
+
     setIsQuickSubmitting(true);
     try {
       await onCreateBookLog({
@@ -949,6 +1075,16 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       setQuickLogInput('');
     } finally {
       setIsQuickSubmitting(false);
+    }
+
+    if (shouldAskBasicUpgrade) {
+      const upgrade = await requestBasicUpgradeConfirm(book);
+      if (upgrade) {
+        const ok = await onUpdateBook(book, { paket: 'Standart' });
+        if (ok) {
+          setDraftPaket('Standart');
+        }
+      }
     }
   };
 
@@ -967,6 +1103,12 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
     const confirmed = await requestRevisionExceedConfirm(warning);
     if (!confirmed) return;
 
+    const shouldAskBasicUpgrade = willGainFirstCountedRevisionForCreate(
+      { paket: draftPaket },
+      bookLogs,
+      { jenis: logJenis, dari: resolvedDari, isi: logIsi.trim() }
+    );
+
     setIsSubmittingLog(true);
     try {
       await onCreateBookLog({
@@ -982,6 +1124,16 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       setLogDariCustom('');
     } finally {
       setIsSubmittingLog(false);
+    }
+
+    if (shouldAskBasicUpgrade) {
+      const upgrade = await requestBasicUpgradeConfirm(book);
+      if (upgrade) {
+        const ok = await onUpdateBook(book, { paket: 'Standart' });
+        if (ok) {
+          setDraftPaket('Standart');
+        }
+      }
     }
   };
 
@@ -1021,6 +1173,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
       catatanLain: draftCatatanLain.trim() || null,
       kelengkapanNaskah: kelengkapanPayload,
       nilaiJasa: parsedNilaiJasa,
+      hargaKhusus: draftHargaKhusus,
       statusBayar: draftStatusBayar,
       noInvoice: draftNoInvoice.trim() || null,
       tglInvoice: draftTglInvoice.trim() || null,
@@ -1265,11 +1418,14 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
                   : 'Bayar: Belum Ditagih'}
               </button>
 
-              {book.stuck === 'Ya' && (
-                <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400 border border-rose-200 dark:border-rose-900 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  <span>Stuck</span>
-                </span>
+              {stuckEvaluation?.isStuck && (
+                <div className="shrink-0">
+                  <StuckBadge
+                    evaluation={stuckEvaluation}
+                    showFollowUpButton={Boolean(onFollowUpBook)}
+                    onFollowUp={() => setIsFollowUpModalOpen(true)}
+                  />
+                </div>
               )}
 
               {revisionInfo && (
@@ -1312,9 +1468,57 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
               <span className={`text-sm sm:text-base font-extrabold mt-0.5 block ${statusConfig.text}`}>
                 {draftStatusProgres}
               </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 block">
-                Update: {formatDateIndo(book.updateTerakhir)}
-              </span>
+              {isEditingUpdateTerakhir ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSaveUpdateTerakhir(updateTerakhirInput);
+                  }}
+                  className="mt-1.5 flex flex-wrap items-center gap-1.5"
+                >
+                  <input
+                    type="date"
+                    aria-label="Tanggal Update Status"
+                    value={updateTerakhirInput}
+                    disabled={isSavingUpdateTerakhir}
+                    onChange={(e) => setUpdateTerakhirInput(e.target.value)}
+                    className="min-h-[34px] px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-blue-400 text-base sm:text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isSavingUpdateTerakhir}
+                    className="min-h-[34px] px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold disabled:opacity-50"
+                  >
+                    Simpan
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingUpdateTerakhir}
+                    onClick={() => setIsEditingUpdateTerakhir(false)}
+                    className="min-h-[34px] px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold"
+                  >
+                    Batal
+                  </button>
+                </form>
+              ) : (
+                <div className="flex items-center gap-2 mt-0.5">
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    Update: {formatDateIndo(book.updateTerakhir)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUpdateTerakhirInput(book.updateTerakhir || getTodayIsoDate());
+                      setIsEditingUpdateTerakhir(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors"
+                    title="Ubah tanggal Update"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>Ubah</span>
+                  </button>
+                </div>
+              )}
 
               {isBookCompletedStatus(draftStatusProgres, statusSelesai) && (
                 <div className="mt-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-1">
@@ -2517,7 +2721,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const val = Math.max(1, (parseInt(halamanInput, 10) || 1) - 2);
+                              const val = Math.max(0, (parseInt(halamanInput, 10) || 0) - 2);
                               setHalamanInput(String(val));
                             }}
                             className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-bold text-base flex items-center justify-center hover:bg-slate-200 dark:hover:bg-slate-700"
@@ -2530,7 +2734,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
                             id="detail-halaman-final"
                             type="number"
                             inputMode="numeric"
-                            min={1}
+                            min={0}
                             value={halamanInput}
                             onChange={(e) => setHalamanInput(e.target.value)}
                             className="w-28 min-h-[44px] text-center px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-blue-500 font-extrabold text-base text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums scroll-mb-24"
@@ -2540,7 +2744,7 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const val = (parseInt(halamanInput, 10) || 1) + 2;
+                              const val = (parseInt(halamanInput, 10) || 0) + 2;
                               setHalamanInput(String(val));
                             }}
                             className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-bold text-base flex items-center justify-center hover:bg-slate-200 dark:hover:bg-slate-700"
@@ -2601,31 +2805,46 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
                   </form>
                 ) : (
                   <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <span className="text-3xl font-black text-slate-900 dark:text-white tabular-nums">
-                      {draftHalamanFinal} hlm.
-                    </span>
-                    <span className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-medium tabular-nums">
-                      {draftHalamanAwal > 0 ? (
-                        halamanDiff !== 0 ? (
-                          <>
-                            <strong
-                              className={
-                                halamanDiff > 0
-                                  ? 'text-blue-600 dark:text-blue-400'
-                                  : 'text-emerald-600 dark:text-emerald-400'
-                              }
-                            >
-                              {halamanDiff > 0 ? `+${halamanDiff}` : halamanDiff}
-                            </strong>{' '}
-                            dari estimasi {draftHalamanAwal} hlm.
-                          </>
-                        ) : (
-                          <>Sesuai estimasi {draftHalamanAwal} hlm.</>
-                        )
-                      ) : (
-                        <>Estimasi / target halaman belum diisi</>
-                      )}
-                    </span>
+                    {draftHalamanFinal > 0 ? (
+                      <>
+                        <span className="text-3xl font-black text-slate-900 dark:text-white tabular-nums">
+                          {draftHalamanFinal} hlm.
+                        </span>
+                        <span className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-medium tabular-nums">
+                          {draftHalamanAwal > 0 ? (
+                            halamanDiff !== 0 ? (
+                              <>
+                                <strong
+                                  className={
+                                    halamanDiff > 0
+                                      ? 'text-blue-600 dark:text-blue-400'
+                                      : 'text-emerald-600 dark:text-emerald-400'
+                                  }
+                                >
+                                  {halamanDiff > 0 ? `+${halamanDiff}` : halamanDiff}
+                                </strong>{' '}
+                                dari estimasi {draftHalamanAwal} hlm.
+                              </>
+                            ) : (
+                              <>Sesuai estimasi {draftHalamanAwal} hlm.</>
+                            )
+                          ) : (
+                            <>Estimasi / target halaman belum diisi</>
+                          )}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-xl sm:text-2xl font-black text-slate-400 dark:text-slate-500">
+                          Halaman final belum diisi
+                        </span>
+                        <span className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-medium tabular-nums">
+                          {draftHalamanAwal > 0
+                            ? `Estimasi awal: ${draftHalamanAwal} hlm.`
+                            : 'Estimasi / target halaman belum diisi'}
+                        </span>
+                      </>
+                    )}
                   </div>
                 )}
               </section>
@@ -2762,6 +2981,67 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
                       onChange={(e) => setDraftTglDibayar(e.target.value)}
                       className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
+                  </div>
+                </div>
+
+                {/* Hitungan Tarif Otomatis & Opsi Harga Khusus */}
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                      <Calculator className="w-4 h-4 text-blue-500 shrink-0" />
+                      <span className="tabular-nums">
+                        Hitungan tarif: <strong>{detailTariffCalc.pages} hlm</strong> &times;{' '}
+                        <strong>{formatRupiah(detailTariffCalc.ratePerPage)}</strong> ={' '}
+                        <strong className="text-slate-900 dark:text-white">
+                          {formatRupiah(detailTariffCalc.expectedNominal)}
+                        </strong>
+                      </span>
+                      {detailTariffCalc.isEstimate && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">
+                          berdasarkan estimasi
+                        </span>
+                      )}
+                    </div>
+
+                    {detailTariffCalc.pages > 0 &&
+                      parsedDraftNilaiJasa !== detailTariffCalc.expectedNominal && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftNilaiJasa(String(detailTariffCalc.expectedNominal))
+                          }
+                          className="min-h-[36px] px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors shrink-0"
+                        >
+                          Pakai hitungan
+                        </button>
+                      )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="detail-harga-khusus"
+                      className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      <input
+                        id="detail-harga-khusus"
+                        type="checkbox"
+                        checked={draftHargaKhusus}
+                        onChange={(e) => setDraftHargaKhusus(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>Harga khusus</span>
+                      <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                        (lewati peringatan selisih &amp; pembaruan tarif massal)
+                      </span>
+                    </label>
+
+                    {!draftHargaKhusus &&
+                      detailTariffCalc.pages > 0 &&
+                      detailTariffCalc.hasMismatch && (
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[11px] font-bold tabular-nums">
+                          Selisih {formatRupiah(detailTariffCalc.absDiff)} dari tarif
+                        </span>
+                      )}
                   </div>
                 </div>
 
@@ -3591,6 +3871,19 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
             const confirmed = await requestRevisionExceedConfirm(warning);
             if (!confirmed) return false;
 
+            const shouldAskBasicUpgrade = willGainFirstCountedRevisionForEdit(
+              { ...book, paket: draftPaket },
+              bookLogs,
+              editingLogModal,
+              {
+                bookId: data.bookId,
+                bookNo: data.bookNo,
+                jenis: data.jenis,
+                dari: data.dari,
+                isi: data.isi,
+              }
+            );
+
             await onUpdateBookLog(editingLogModal, {
               bookId: data.bookId,
               bookNo: data.bookNo,
@@ -3600,6 +3893,16 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
               jenis: data.jenis,
               status: data.status,
             });
+
+            if (shouldAskBasicUpgrade) {
+              const upgrade = await requestBasicUpgradeConfirm(book);
+              if (upgrade) {
+                const ok = await onUpdateBook(book, { paket: 'Standart' });
+                if (ok) {
+                  setDraftPaket('Standart');
+                }
+              }
+            }
             return true;
           }}
         />
@@ -3621,12 +3924,36 @@ export const BookDetailPage: React.FC<BookDetailPageProps> = ({
         }}
       />
 
+      {/* Dialog Konfirmasi Naik Paket Basic -> Standart */}
+      <BasicUpgradeModal
+        prompt={basicUpgradeState?.prompt || null}
+        standartRate={packageRates.Standart}
+        onKeepBasic={() => {
+          const current = basicUpgradeState;
+          setBasicUpgradeState(null);
+          current?.resolve(false);
+        }}
+        onUpgrade={() => {
+          const current = basicUpgradeState;
+          setBasicUpgradeState(null);
+          current?.resolve(true);
+        }}
+      />
+
       {book && onReopenBook && (
         <ReopenBookModal
           book={book}
           isOpen={isReopenModalOpen}
           onClose={() => setIsReopenModalOpen(false)}
           onConfirm={(payload) => onReopenBook(book, payload)}
+        />
+      )}
+
+      {book && onFollowUpBook && (
+        <StuckFollowUpModal
+          book={isFollowUpModalOpen ? book : null}
+          onClose={() => setIsFollowUpModalOpen(false)}
+          onConfirm={(targetBook, reason) => onFollowUpBook(targetBook, reason)}
         />
       )}
     </div>

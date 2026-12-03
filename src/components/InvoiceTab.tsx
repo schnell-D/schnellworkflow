@@ -22,6 +22,7 @@ import {
   BookLog,
   InvoiceRecord,
   InvoiceRecordItem,
+  PackageRates,
   RevisionSettings,
   TagihanTambahanItem,
 } from '../types';
@@ -39,6 +40,10 @@ import {
   computeBookRevisionInfo,
   getBookRevisionMapKey,
 } from '../utils/revisionHelpers';
+import {
+  DEFAULT_PACKAGE_RATES,
+  computeBookTariffCalculation,
+} from '../utils/packagePricingHelpers';
 import {
   findDuplicateInvoiceConflict,
   formatSequentialInvoiceNo,
@@ -78,6 +83,7 @@ interface InvoiceTabProps {
   selectedBookTrigger?: { bookNo: number; nonce: number } | null;
   onConsumeSelectedBookTrigger?: () => void;
   currentUid?: string;
+  onUpdateBook?: (book: BookJob, updates: Partial<BookJob>) => Promise<boolean>;
   onPublishInvoice?: (payload: PublishInvoicePayload) => Promise<boolean>;
   onUpdateBooksBatch?: (
     items: Array<{ book: BookJob; updates: Partial<BookJob> }>
@@ -87,6 +93,7 @@ interface InvoiceTabProps {
   logs?: BookLog[];
   statusSelesai?: string;
   revisionSettings?: RevisionSettings;
+  packageRates?: PackageRates;
 }
 
 function addDaysIso(baseIso: string, days: number): string {
@@ -111,12 +118,14 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
   selectedBookId,
   selectedBookTrigger,
   onConsumeSelectedBookTrigger,
+  onUpdateBook,
   onPublishInvoice,
   onGoToRiwayat,
   activity,
   logs = [],
   statusSelesai,
   revisionSettings = DEFAULT_REVISION_SETTINGS,
+  packageRates = DEFAULT_PACKAGE_RATES,
 }) => {
   // 1. Saring buku selesai + item tagihan tambahan yang siap/perlu ditagih
   const finishedBooks = useMemo(() => {
@@ -221,6 +230,8 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
   const [isPublishingInvoice, setIsPublishingInvoice] = useState(false);
   const [publishedNoticeNo, setPublishedNoticeNo] = useState<string | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
+  const [dismissedTariffWarnings, setDismissedTariffWarnings] = useState<Record<string, boolean>>({});
+  const [updatingTariffItemKey, setUpdatingTariffItemKey] = useState<string | null>(null);
 
   // Filter & Pencarian Item
   const [bookSearchQuery, setBookSearchQuery] = useState('');
@@ -1041,6 +1052,18 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                     ? tagihanTambahan?.nominal || 0
                     : book.nilaiJasa || 0;
                 const isExpanded = !!expandedExtras[itemKey];
+                const tariffCalc =
+                  itemType === 'book'
+                    ? computeBookTariffCalculation(book, packageRates)
+                    : null;
+                const hasTariffMismatch = Boolean(
+                  tariffCalc &&
+                    tariffCalc.pages > 0 &&
+                    tariffCalc.hasMismatch &&
+                    !tariffCalc.hargaKhusus &&
+                    book.statusBayar === 'Belum Ditagih' &&
+                    !resolveSavedInvoiceNumber(book)
+                );
 
                 return (
                   <div
@@ -1083,6 +1106,11 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                             ) : (
                               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 shrink-0">
                                 Sudah ditagih {book.noInvoice ? `(${book.noInvoice})` : `(${book.statusBayar})`}
+                              </span>
+                            )}
+                            {hasTariffMismatch && tariffCalc && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 shrink-0 tabular-nums">
+                                Selisih {formatRupiah(tariffCalc.absDiff)} dari tarif
                               </span>
                             )}
                           </div>
@@ -1148,6 +1176,50 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {/* PERINGATAN SELISIH NILAI JASA DARI TARIF PAKET */}
+                    {isSelected &&
+                      hasTariffMismatch &&
+                      tariffCalc &&
+                      !dismissedTariffWarnings[itemKey] && (
+                        <div className="pl-6 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                          <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px]">
+                            <span className="font-semibold text-amber-900 dark:text-amber-200">
+                              Nilai jasa ({formatRupiah(tariffCalc.savedNominal)}) berbeda dari hitungan tarif paket ({tariffCalc.pages} hlm &times; {formatRupiah(tariffCalc.ratePerPage)} = {formatRupiah(tariffCalc.expectedNominal)}).
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {onUpdateBook && (
+                                <button
+                                  type="button"
+                                  disabled={updatingTariffItemKey === itemKey}
+                                  onClick={async () => {
+                                    setUpdatingTariffItemKey(itemKey);
+                                    await onUpdateBook(book, {
+                                      nilaiJasa: tariffCalc.expectedNominal,
+                                    });
+                                    setUpdatingTariffItemKey(null);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold transition-colors"
+                                >
+                                  {updatingTariffItemKey === itemKey ? 'Menyimpan...' : 'Pakai hitungan'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDismissedTariffWarnings((prev) => ({
+                                    ...prev,
+                                    [itemKey]: true,
+                                  }))
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50"
+                              >
+                                Biarkan
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
 
                     {/* BIAYA REVISI TAMBAHAN PER BUKU */}
                     {isSelected && itemType === 'book' && (revData.paidCount > 0 || revData.fee > 0) && (

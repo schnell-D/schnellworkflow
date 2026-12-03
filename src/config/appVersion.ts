@@ -10,12 +10,22 @@ export interface AppVersionEntry {
  * - "Besar:" menaikkan angka depan dan mereset angka belakang ke 0 (mis. 1.0 -> 2.0)
  * - "Kecil:" menaikkan angka belakang saja (mis. 1.0 -> 1.1 -> 1.2)
  */
-export const APP_VERSION = '4.2';
+export const APP_VERSION = '5.1';
 
 /**
  * Riwayat versi aplikasi (diurutkan dari terbaru ke terlama).
  */
 export const APP_VERSION_HISTORY: readonly AppVersionEntry[] = [
+  {
+    version: '5.1',
+    date: '2 Des 2026',
+    description: 'Perbaiki penanda Stuck otomatis berdasarkan aktivitas terbaru (>N hari, bawaan 7), tambah penjelasan aktivitas terakhir, tombol tindak lanjut manual, pengaturan Batas Stuck di Akun, dan sinkronkan ke notifikasi',
+  },
+  {
+    version: '5.0',
+    date: '2 Des 2026',
+    description: 'Pusatkan Tarif & Aturan Paket di Akun, hitung nilai jasa otomatis dengan indikator selisih & harga khusus, konfirmasi naik paket Basic ke Standart saat revisi, hitung ulang massal dengan pratinjau, dan peringatan selisih tarif di Invoice',
+  },
   {
     version: '4.2',
     date: '2 Des 2026',

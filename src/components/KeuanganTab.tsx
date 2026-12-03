@@ -19,6 +19,7 @@ import {
   BookLog,
   InvoiceRecord,
   KeuanganSubTab,
+  PackageRates,
   PaketType,
   RevisionSettings,
 } from '../types';
@@ -30,11 +31,10 @@ import { formatRupiah, formatRupiahShort, formatDateIndo } from '../utils/format
 import { getTodayIsoDate } from '../utils/bookHelpers';
 import { isBookCompletedStatus } from '../utils/invoiceHistoryHelpers';
 import {
-  getUserPackageRates,
-  setUserPackageRates,
   DEFAULT_PACKAGE_RATES,
-  PackageRates,
-} from '../utils/userStorage';
+  normalizePackageRates,
+  resolveBookBillingPages,
+} from '../utils/packagePricingHelpers';
 import { InvoiceTab, PublishInvoicePayload } from './InvoiceTab';
 import {
   AssignLegacyInvoiceNoPayload,
@@ -72,6 +72,8 @@ interface KeuanganTabProps {
   logs?: BookLog[];
   statusSelesai?: string;
   revisionSettings?: RevisionSettings;
+  packageRates?: PackageRates;
+  onOpenSettings?: () => void;
 }
 
 interface KeuanganRingkasanProps {
@@ -84,7 +86,8 @@ interface KeuanganRingkasanProps {
   onGoToInvoice: (bookId: number) => void;
   onUpdateBook?: (book: BookJob, updates: Partial<BookJob>) => Promise<boolean>;
   statusSelesai?: string;
-  currentUid?: string;
+  packageRates?: PackageRates;
+  onOpenSettings?: () => void;
   hideNominals?: boolean;
 }
 
@@ -98,7 +101,8 @@ const KeuanganRingkasanView: React.FC<KeuanganRingkasanProps> = ({
   onGoToInvoice,
   onUpdateBook,
   statusSelesai,
-  currentUid = '',
+  packageRates: packageRatesProp,
+  onOpenSettings,
   hideNominals = true,
 }) => {
   const displayRupiah = (amount: number) => (hideNominals ? 'Rp •••••' : formatRupiah(amount));
@@ -107,12 +111,7 @@ const KeuanganRingkasanView: React.FC<KeuanganRingkasanProps> = ({
   const [payingBook, setPayingBook] = useState<BookJob | null>(null);
   const [payingDate, setPayingDate] = useState<string>(() => getTodayIsoDate());
   const [isSavingPaid, setIsSavingPaid] = useState(false);
-  // Pengaturan Tarif Paket Layout per Halaman (tersimpan di userStorage per akun)
-  const [packageRates, setPackageRates] = useState<PackageRates>(() => {
-    return getUserPackageRates(currentUid);
-  });
-  const [ratesSaved, setRatesSaved] = useState(false);
-  const [isEditingRates, setIsEditingRates] = useState(false);
+  const packageRates = normalizePackageRates(packageRatesProp);
 
   // Estimator per buku
   const [calcMode, setCalcMode] = useState<'buku' | 'manual'>('buku');
@@ -123,16 +122,14 @@ const KeuanganRingkasanView: React.FC<KeuanganRingkasanProps> = ({
 
   const selectedCalcBook = books.find((b) => b.no === selectedCalcBookNo) || books[0];
   const currentCalcPaket = calcMode === 'buku' ? (selectedCalcBook?.paket || 'Standart') : manualPaket;
-  const currentCalcPages = calcMode === 'buku' ? (selectedCalcBook?.halamanFinal || selectedCalcBook?.halamanAwal || 0) : manualPages;
-  const currentRatePerHalaman = packageRates[currentCalcPaket] || DEFAULT_PACKAGE_RATES[currentCalcPaket];
+  const currentCalcPages =
+    calcMode === 'buku'
+      ? selectedCalcBook
+        ? resolveBookBillingPages(selectedCalcBook).pages
+        : 0
+      : manualPages;
+  const currentRatePerHalaman = packageRates[currentCalcPaket] ?? DEFAULT_PACKAGE_RATES[currentCalcPaket];
   const calculatedEstimatedCost = currentCalcPages * currentRatePerHalaman;
-
-  const handleSaveRates = (e: React.FormEvent) => {
-    e.preventDefault();
-    setUserPackageRates(currentUid, packageRates);
-    setRatesSaved(true);
-    setTimeout(() => setRatesSaved(false), 2000);
-  };
 
   // Perhitungan total
   const totalNilaiJasa = books.reduce((sum, b) => sum + b.nilaiJasa, 0);
@@ -747,123 +744,22 @@ const KeuanganRingkasanView: React.FC<KeuanganRingkasanProps> = ({
                 Estimasi Biaya Layout Buku
               </h3>
               <p className="text-xs text-slate-300 mt-0.5">
-                Pengaturan harga paket &amp; perhitungan perkiraan biaya: Total Halaman &times; Tarif Paket
+                Perhitungan perkiraan biaya berdasarkan tarif paket dari halaman Akun
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setIsEditingRates(!isEditingRates)}
-            className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 border border-white/20 text-white transition-colors self-start sm:self-auto flex items-center gap-1.5"
-          >
-            <span>{isEditingRates ? 'Tutup Pengaturan Tarif' : 'Ubah Tarif Paket'}</span>
-          </button>
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 border border-white/20 text-white transition-colors self-start sm:self-auto flex items-center gap-1.5"
+            >
+              <span>Atur Tarif di Akun</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
-
-        {/* 1. Pengaturan Tarif Paket (Bila Diaktifkan / Selalu Tersedia) */}
-        {isEditingRates && (
-          <form onSubmit={handleSaveRates} className="p-4 rounded-2xl bg-white/5 border border-white/15 space-y-3 animate-fade-in">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-amber-300 uppercase tracking-wider block">
-                Atur Harga Paket Layout (per Halaman)
-              </span>
-              <span className="text-[11px] text-slate-400">
-                Disimpan privat di akun Anda
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="text-[11px] font-semibold text-slate-300 block mb-1">
-                  Paket Basic (Rp/hlm):
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">Rp</span>
-                  <input
-                    type="number"
-                    min={500}
-                    step={100}
-                    value={packageRates.Basic}
-                    onChange={(e) =>
-                      setPackageRates({
-                        ...packageRates,
-                        Basic: Math.max(0, parseInt(e.target.value, 10) || 0),
-                      })
-                    }
-                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-800 text-white text-xs font-bold border border-white/20 focus:outline-none focus:border-amber-400"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-[11px] font-semibold text-slate-300 block mb-1">
-                  Paket Standart (Rp/hlm):
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">Rp</span>
-                  <input
-                    type="number"
-                    min={500}
-                    step={100}
-                    value={packageRates.Standart}
-                    onChange={(e) =>
-                      setPackageRates({
-                        ...packageRates,
-                        Standart: Math.max(0, parseInt(e.target.value, 10) || 0),
-                      })
-                    }
-                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-800 text-white text-xs font-bold border border-white/20 focus:outline-none focus:border-amber-400"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-[11px] font-semibold text-slate-300 block mb-1">
-                  Paket Premium (Rp/hlm):
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">Rp</span>
-                  <input
-                    type="number"
-                    min={500}
-                    step={100}
-                    value={packageRates.Premium}
-                    onChange={(e) =>
-                      setPackageRates({
-                        ...packageRates,
-                        Premium: Math.max(0, parseInt(e.target.value, 10) || 0),
-                      })
-                    }
-                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-800 text-white text-xs font-bold border border-white/20 focus:outline-none focus:border-amber-400"
-                    required
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setPackageRates(DEFAULT_PACKAGE_RATES);
-                  setUserPackageRates(currentUid, DEFAULT_PACKAGE_RATES);
-                }}
-                className="px-3 py-1.5 rounded-xl text-[11px] font-bold text-slate-400 hover:text-white"
-              >
-                Reset Default
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-slate-950 transition-colors shadow-xs"
-              >
-                {ratesSaved ? 'Tarif Tersimpan!' : 'Simpan Tarif Paket'}
-              </button>
-            </div>
-          </form>
-        )}
 
         {/* 2. Kartu Tarif Saat Ini (Pill Indicator) */}
         <div className="grid grid-cols-3 gap-2 sm:gap-3 text-center">
@@ -1088,6 +984,8 @@ export const KeuanganTab: React.FC<KeuanganTabProps> = ({
   logs,
   statusSelesai,
   revisionSettings,
+  packageRates,
+  onOpenSettings,
 }) => {
   const [internalSubTab, setInternalSubTab] = useState<KeuanganSubTab>(activeSubTab);
   const [internalInvoiceBookId, setInternalInvoiceBookId] = useState<number | null>(
@@ -1238,7 +1136,8 @@ export const KeuanganTab: React.FC<KeuanganTabProps> = ({
           onGoToInvoice={handleGoToInvoiceForBook}
           onUpdateBook={onUpdateBook}
           statusSelesai={statusSelesai}
-          currentUid={currentUid}
+          packageRates={packageRates}
+          onOpenSettings={onOpenSettings}
           hideNominals={hideNominals}
         />
       )}
@@ -1253,12 +1152,14 @@ export const KeuanganTab: React.FC<KeuanganTabProps> = ({
           onConsumeSelectedBookTrigger={() => setSelectedBookTrigger(null)}
           currentUid={currentUid}
           onPublishInvoice={onPublishInvoice}
+          onUpdateBook={onUpdateBook}
           onUpdateBooksBatch={onUpdateBooksBatch}
           onGoToRiwayat={() => handleSubTabChange('riwayat')}
           activity={activity}
           logs={logs}
           statusSelesai={statusSelesai}
           revisionSettings={revisionSettings}
+          packageRates={packageRates}
         />
       )}
 

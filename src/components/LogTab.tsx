@@ -14,7 +14,7 @@ import {
   History,
   ArrowUpDown,
 } from 'lucide-react';
-import { BookJob, BookLog, LogJenisType, LogStatusType, RevisionSettings } from '../types';
+import { BookJob, BookLog, LogJenisType, LogStatusType, PackageRates, RevisionSettings } from '../types';
 import {
   LOG_DARI_SUGGESTIONS,
   LOG_JENIS_OPTIONS,
@@ -29,8 +29,14 @@ import {
   getRevisionExceedWarningForCreate,
   getRevisionExceedWarningForEdit,
 } from '../utils/revisionHelpers';
+import {
+  DEFAULT_PACKAGE_RATES,
+  willGainFirstCountedRevisionForCreate,
+  willGainFirstCountedRevisionForEdit,
+} from '../utils/packagePricingHelpers';
 import { LogFormModal } from './LogFormModal';
 import { RevisionLimitConfirmModal } from './RevisionLimitConfirmModal';
+import { BasicUpgradeModal, BasicUpgradePromptState } from './BasicUpgradeModal';
 
 type LogStatusFilterTab = 'Baru' | 'Semua' | 'Selesai';
 
@@ -38,6 +44,8 @@ interface LogTabProps {
   books: BookJob[];
   logs: BookLog[];
   revisionSettings?: RevisionSettings;
+  packageRates?: PackageRates;
+  onUpdateBook?: (book: BookJob, updates: Partial<BookJob>) => Promise<boolean>;
   onOpenBookCatatan: (book: BookJob) => void;
   onCreateLog: (data: {
     bookId: string;
@@ -65,6 +73,8 @@ export const LogTab: React.FC<LogTabProps> = ({
   books,
   logs,
   revisionSettings = DEFAULT_REVISION_SETTINGS,
+  packageRates = DEFAULT_PACKAGE_RATES,
+  onUpdateBook,
   onOpenBookCatatan,
   onCreateLog,
   onUpdateLog,
@@ -98,6 +108,10 @@ export const LogTab: React.FC<LogTabProps> = ({
     warning: RevisionExceedWarning;
     resolve: (confirmed: boolean) => void;
   } | null>(null);
+  const [basicUpgradeState, setBasicUpgradeState] = useState<{
+    prompt: BasicUpgradePromptState;
+    resolve: (upgrade: boolean) => void;
+  } | null>(null);
 
   const requestRevisionExceedConfirm = (
     warning: RevisionExceedWarning | null
@@ -105,6 +119,15 @@ export const LogTab: React.FC<LogTabProps> = ({
     if (!warning) return Promise.resolve(true);
     return new Promise((resolve) => {
       setRevisionConfirmState({ warning, resolve });
+    });
+  };
+
+  const requestBasicUpgradeConfirm = (book: BookJob): Promise<boolean> => {
+    return new Promise((resolve) => {
+      setBasicUpgradeState({
+        prompt: { bookNo: book.no, bookJudul: book.judul },
+        resolve,
+      });
     });
   };
 
@@ -855,6 +878,7 @@ export const LogTab: React.FC<LogTabProps> = ({
           const targetBook = books.find(
             (b) => (b.id && b.id === data.bookId) || b.no === data.bookNo
           );
+          let shouldAskBasicUpgrade = false;
           if (targetBook) {
             const targetLogs = getLogsForBook(targetBook, logs);
             const warning =
@@ -879,6 +903,26 @@ export const LogTab: React.FC<LogTabProps> = ({
                   );
             const confirmed = await requestRevisionExceedConfirm(warning);
             if (!confirmed) return false;
+
+            shouldAskBasicUpgrade =
+              data.id && formModalState.editingLog
+                ? willGainFirstCountedRevisionForEdit(
+                    targetBook,
+                    targetLogs,
+                    formModalState.editingLog,
+                    {
+                      bookId: data.bookId,
+                      bookNo: data.bookNo,
+                      jenis: data.jenis,
+                      dari: data.dari,
+                      isi: data.isi,
+                    }
+                  )
+                : willGainFirstCountedRevisionForCreate(targetBook, targetLogs, {
+                    jenis: data.jenis,
+                    dari: data.dari,
+                    isi: data.isi,
+                  });
           }
 
           if (data.id && formModalState.editingLog) {
@@ -902,6 +946,13 @@ export const LogTab: React.FC<LogTabProps> = ({
               status: data.status,
             });
           }
+
+          if (shouldAskBasicUpgrade && targetBook && onUpdateBook) {
+            const upgrade = await requestBasicUpgradeConfirm(targetBook);
+            if (upgrade) {
+              await onUpdateBook(targetBook, { paket: 'Standart' });
+            }
+          }
           return true;
         }}
       />
@@ -917,6 +968,22 @@ export const LogTab: React.FC<LogTabProps> = ({
         onConfirm={() => {
           const current = revisionConfirmState;
           setRevisionConfirmState(null);
+          current?.resolve(true);
+        }}
+      />
+
+      {/* Dialog Konfirmasi Naik Paket Basic -> Standart */}
+      <BasicUpgradeModal
+        prompt={basicUpgradeState?.prompt || null}
+        standartRate={packageRates.Standart}
+        onKeepBasic={() => {
+          const current = basicUpgradeState;
+          setBasicUpgradeState(null);
+          current?.resolve(false);
+        }}
+        onUpgrade={() => {
+          const current = basicUpgradeState;
+          setBasicUpgradeState(null);
           current?.resolve(true);
         }}
       />

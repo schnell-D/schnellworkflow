@@ -41,7 +41,15 @@ import {
   computeBookRevisionInfo,
   getBookRevisionMapKey,
 } from '../utils/revisionHelpers';
+import { StatusGroupKey } from '../config/masterData';
+import {
+  DEFAULT_BATAS_HARI_STUCK,
+  buildStuckEvaluationMap,
+  normalizeBatasHariStuck,
+} from '../utils/stuckHelpers';
 import { TargetGauge, WeeklyBarChart, StatusDonutChart } from './DashboardCharts';
+import { StuckBadge } from './StuckBadge';
+import { StuckFollowUpModal } from './StuckFollowUpModal';
 
 interface DashboardTabProps {
   books: BookJob[];
@@ -50,7 +58,9 @@ interface DashboardTabProps {
   logs?: BookLog[];
   activity?: ActivityEntry[];
   customStatuses?: string[];
+  statusGroupOverrides?: Record<string, StatusGroupKey>;
   statusSelesai?: string;
+  batasHariStuck?: number;
   revisionSettings?: RevisionSettings;
   selectedMonth: string;
   onMonthChange: (monthKey: string) => void;
@@ -58,12 +68,14 @@ interface DashboardTabProps {
   onTabChange: (tab: TabType) => void;
   onOpenLogBaru?: () => void;
   onOpenRevisionLimitBooks?: () => void;
+  onOpenStuckBooks?: () => void;
   onOpenLegacyInvoiceModal?: () => void;
   onNavigateKeuangan?: (subTab: KeuanganSubTab) => void;
   onOpenSettings: () => void;
   onFilterStatusFromChart?: (status: string) => void;
   onSelectBook?: (book: BookJob) => void;
   onQuickStatusChange?: (book: BookJob, nextStatus: StatusProgresType) => void;
+  onFollowUpBook?: (book: BookJob, reason: string) => Promise<boolean> | boolean;
   hideNominals?: boolean;
   onToggleHideNominals?: () => void;
 }
@@ -75,7 +87,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   logs = [],
   activity = [],
   customStatuses = [],
+  statusGroupOverrides = {},
   statusSelesai,
+  batasHariStuck = DEFAULT_BATAS_HARI_STUCK,
   revisionSettings = DEFAULT_REVISION_SETTINGS,
   selectedMonth,
   onMonthChange,
@@ -83,25 +97,31 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onTabChange,
   onOpenLogBaru,
   onOpenRevisionLimitBooks,
+  onOpenStuckBooks,
   onOpenLegacyInvoiceModal,
   onNavigateKeuangan,
   onOpenSettings,
   onFilterStatusFromChart,
   onSelectBook,
   onQuickStatusChange,
+  onFollowUpBook,
   hideNominals: hideNominalsProp,
   onToggleHideNominals,
 }) => {
   const [localHideNominals, setLocalHideNominals] = useState<boolean>(true);
+  const [followUpModalBook, setFollowUpModalBook] = useState<BookJob | null>(null);
   const hideNominals = hideNominalsProp ?? localHideNominals;
   const handleToggleHideNominals =
     onToggleHideNominals ?? (() => setLocalHideNominals((prev) => !prev));
+  const resolvedStuckThreshold = normalizeBatasHariStuck(batasHariStuck);
   const sharedOptions: SharedAnalyticsOptions = {
     invoices,
     legacyInvoiceTglKirim,
     activity,
     logs,
     statusSelesai,
+    statusGroupOverrides,
+    batasHariStuck: resolvedStuckThreshold,
   };
   const availableMonths = getAvailableMonths(books, sharedOptions);
   const metrics = computeDashboardMetrics(books, selectedMonth, sharedOptions);
@@ -134,7 +154,26 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     if (b.id) bookMapById.set(b.id, b);
   });
 
-  const attention = computeAttentionItems(books, 5);
+  const attention = computeAttentionItems(books, 5, sharedOptions);
+
+  const stuckSummary = React.useMemo(() => {
+    const map = buildStuckEvaluationMap(books, {
+      logs,
+      activity,
+      statusSelesai,
+      statusGroupOverrides,
+      batasHariStuck: resolvedStuckThreshold,
+    });
+    let total = 0;
+    let maxDays = 0;
+    map.forEach((ev) => {
+      if (ev.isStuck) {
+        total++;
+        if (ev.inactiveDays > maxDays) maxDays = ev.inactiveDays;
+      }
+    });
+    return { total, maxDays };
+  }, [books, logs, activity, statusSelesai, statusGroupOverrides, resolvedStuckThreshold]);
 
   const revisionLimitSummary = React.useMemo(() => {
     const logsMap = buildLogsByBookKeyMap(books, logs);
@@ -490,53 +529,98 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </button>
       )}
 
-      {/* Kartu Kecil: Buku Revisi Mencapai Batas (Klik untuk buka daftar terfilter) */}
-      <button
-        type="button"
-        onClick={() => {
-          if (onOpenRevisionLimitBooks) {
-            onOpenRevisionLimitBooks();
-          } else {
-            goToBukuFilter('Revisi Mencapai Batas');
-          }
-        }}
-        className={`w-full text-left rounded-2xl px-4 py-3 border shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex items-center justify-between gap-3 transition-colors duration-150 motion-reduce:transition-none ${
-          revisionLimitSummary.exceeds > 0
-            ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200 dark:border-rose-900/70 hover:border-rose-400'
-            : revisionLimitSummary.total > 0
-            ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-900/70 hover:border-amber-400'
-            : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-800'
-        }`}
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span
-            className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-              revisionLimitSummary.exceeds > 0
-                ? 'bg-rose-100 text-rose-600 dark:bg-rose-900/50 dark:text-rose-300'
-                : revisionLimitSummary.total > 0
-                ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300'
-                : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-            }`}
-          >
-            <AlertTriangle className="w-4 h-4" />
-          </span>
-          <div className="min-w-0">
-            <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
-              Buku revisi mencapai batas:{' '}
-              <span className="tabular-nums">{revisionLimitSummary.total}</span>
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {revisionLimitSummary.total === 0
-                ? 'Belum ada buku aktif yang mencapai batas revisi gratis'
-                : `${revisionLimitSummary.exceeds} melewati batas (kena biaya) · ${revisionLimitSummary.atLimit} tepat di batas`}
+      {/* Kartu Ringkas Peringatan: Buku Revisi Mencapai Batas & Buku Stuck */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenRevisionLimitBooks) {
+              onOpenRevisionLimitBooks();
+            } else {
+              goToBukuFilter('Revisi Mencapai Batas');
+            }
+          }}
+          className={`w-full text-left rounded-2xl px-4 py-3 border shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex items-center justify-between gap-3 transition-colors duration-150 motion-reduce:transition-none ${
+            revisionLimitSummary.exceeds > 0
+              ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200 dark:border-rose-900/70 hover:border-rose-400'
+              : revisionLimitSummary.total > 0
+              ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-900/70 hover:border-amber-400'
+              : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-800'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                revisionLimitSummary.exceeds > 0
+                  ? 'bg-rose-100 text-rose-600 dark:bg-rose-900/50 dark:text-rose-300'
+                  : revisionLimitSummary.total > 0
+                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300'
+                  : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+              }`}
+            >
+              <AlertTriangle className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                Buku revisi mencapai batas:{' '}
+                <span className="tabular-nums">{revisionLimitSummary.total}</span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {revisionLimitSummary.total === 0
+                  ? 'Belum ada buku aktif yang mencapai batas revisi gratis'
+                  : `${revisionLimitSummary.exceeds} melewati batas (kena biaya) · ${revisionLimitSummary.atLimit} tepat di batas`}
+              </div>
             </div>
           </div>
-        </div>
-        <span className="text-xs font-bold text-blue-600 dark:text-blue-400 shrink-0 inline-flex items-center gap-1">
-          <span>Lihat</span>
-          <ChevronRight className="w-3.5 h-3.5" />
-        </span>
-      </button>
+          <span className="text-xs font-bold text-blue-600 dark:text-blue-400 shrink-0 inline-flex items-center gap-1">
+            <span>Lihat</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenStuckBooks) {
+              onOpenStuckBooks();
+            } else {
+              goToBukuFilter('Stuck');
+            }
+          }}
+          className={`w-full text-left rounded-2xl px-4 py-3 border shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex items-center justify-between gap-3 transition-colors duration-150 motion-reduce:transition-none ${
+            stuckSummary.total > 0
+              ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200 dark:border-rose-900/70 hover:border-rose-400'
+              : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-800'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                stuckSummary.total > 0
+                  ? 'bg-rose-100 text-rose-600 dark:bg-rose-900/50 dark:text-rose-300'
+                  : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+              }`}
+            >
+              <Clock className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                Buku Stuck:{' '}
+                <span className="tabular-nums">{stuckSummary.total}</span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {stuckSummary.total === 0
+                  ? `Tidak ada buku aktif >${resolvedStuckThreshold} hari tanpa aktivitas`
+                  : `Tidak ada aktivitas >${resolvedStuckThreshold} hari (terlama ${stuckSummary.maxDays} hr)`}
+              </div>
+            </div>
+          </div>
+          <span className="text-xs font-bold text-blue-600 dark:text-blue-400 shrink-0 inline-flex items-center gap-1">
+            <span>Lihat</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </span>
+        </button>
+      </div>
 
       {/* 3. Bagian "Perlu Perhatian" (Action Queue tepat di bawah KPI) */}
       <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
@@ -626,11 +710,11 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {attention.items.map((item) => {
-              const { book, reason, reasonLabel, metricLabel } = item;
+              const { book, reason, reasonLabel, metricLabel, stuckEvaluation } = item;
               const statusCfg = getStatusProgresConfig(book.statusProgres);
 
               const reasonTextClass =
-                reason === 'stuck'
+                reason === 'stuck' || reason === 'masalah'
                   ? 'text-[#E5484D] bg-rose-50 dark:bg-rose-950/40'
                   : reason === 'siap_ditagih'
                   ? 'text-[#2F6BDE] bg-blue-50 dark:bg-blue-950/40'
@@ -644,24 +728,35 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   onClick={() => onSelectBook?.(book)}
                   className="px-4 sm:px-5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 cursor-pointer transition-colors duration-150 motion-reduce:transition-none"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
                     <span className="text-[11px] font-mono font-bold text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
                       #{book.no}
                     </span>
-                    <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate min-w-0 flex-1">
+                    <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate min-w-0">
                       {book.judul}
                     </span>
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${reasonTextClass}`}
-                    >
-                      {reasonLabel}
-                    </span>
+                    {reason === 'stuck' && stuckEvaluation ? (
+                      <StuckBadge
+                        evaluation={stuckEvaluation}
+                        compact
+                        showFollowUpButton={Boolean(onFollowUpBook)}
+                        onFollowUp={onFollowUpBook ? () => setFollowUpModalBook(book) : undefined}
+                      />
+                    ) : (
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${reasonTextClass}`}
+                      >
+                        {reasonLabel}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                    <span className="text-xs font-bold tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                      {renderAttentionMetric(metricLabel)}
-                    </span>
+                    {reason !== 'stuck' && (
+                      <span className="text-xs font-bold tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        {renderAttentionMetric(metricLabel)}
+                      </span>
+                    )}
 
                     {/* Ganti status cepat satu ketukan langsung dari baris Perlu Perhatian */}
                     <div
@@ -755,6 +850,14 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             })}
           </div>
         </section>
+      )}
+
+      {onFollowUpBook && (
+        <StuckFollowUpModal
+          book={followUpModalBook}
+          onClose={() => setFollowUpModalBook(null)}
+          onConfirm={(targetBook, reason) => onFollowUpBook(targetBook, reason)}
+        />
       )}
     </div>
   );

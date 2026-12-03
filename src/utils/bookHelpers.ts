@@ -486,6 +486,9 @@ export function computeDerivedBookFields(
   if (typeof raw.adaPertanyaan === 'boolean') {
     book.adaPertanyaan = raw.adaPertanyaan;
   }
+  if (typeof raw.hargaKhusus === 'boolean') {
+    book.hargaKhusus = raw.hargaKhusus;
+  }
   if (raw.catatanBuku !== undefined && raw.catatanBuku !== null && String(raw.catatanBuku).trim() !== '') {
     book.catatanBuku = String(raw.catatanBuku).trim();
   }
@@ -647,6 +650,9 @@ export function serializeBookForFirestore(book: Partial<BookJob>): Record<string
     catatanBelumSelesai: String(book.catatanBelumSelesai ?? ''),
   };
 
+  if (book.hargaKhusus !== undefined) {
+    payload.hargaKhusus = Boolean(book.hargaKhusus);
+  }
   if (book.tglSelesai !== undefined) {
     payload.tglSelesai = normalizeIsoDate(book.tglSelesai).value;
   }
@@ -772,6 +778,7 @@ export function sanitizeBookUpdatesForFirestore(updates: Partial<BookJob>): Reco
   if ('halamanFinal' in updates) payload.halamanFinal = toFiniteNumber(updates.halamanFinal, 0);
   if ('stuck' in updates) payload.stuck = updates.stuck === 'Ya' ? 'Ya' : 'Tidak';
   if ('nilaiJasa' in updates) payload.nilaiJasa = toFiniteNumber(updates.nilaiJasa, 0);
+  if ('hargaKhusus' in updates) payload.hargaKhusus = Boolean(updates.hargaKhusus);
   if ('statusBayar' in updates) payload.statusBayar = normalizeStatusBayar(updates.statusBayar);
   if ('noInvoice' in updates) {
     payload.noInvoice = updates.noInvoice ? String(updates.noInvoice).trim() : null;

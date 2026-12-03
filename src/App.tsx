@@ -17,11 +17,12 @@ import {
   LastImportRecord,
   AuthUser,
   KeuanganSubTab,
+  PackageRates,
   RevisionSettings,
   StatusProgresType,
   TagihanTambahanItem,
 } from './types';
-import { Header, RevisionAlertItem } from './components/Header';
+import { Header, RevisionAlertItem, StuckAlertItem } from './components/Header';
 import { BottomNav } from './components/BottomNav';
 import { DashboardTab } from './components/DashboardTab';
 import { BukuTab, BukuNavigationPreset } from './components/BukuTab';
@@ -37,6 +38,7 @@ import {
   VoidInvoicePayload,
 } from './components/RiwayatInvoiceTab';
 import { ReopenBookPayload } from './components/ReopenBookModal';
+import { BasicUpgradeModal, BasicUpgradePromptState } from './components/BasicUpgradeModal';
 import { LoginScreen } from './components/LoginScreen';
 import { DataImportModal, ImportMode } from './components/DataImportModal';
 import { LogImportModal } from './components/LogImportModal';
@@ -45,6 +47,10 @@ import { AddBookModal } from './components/AddBookModal';
 import {
   getUserMonthlyTarget,
   setUserMonthlyTarget,
+  getUserBatasHariStuck,
+  setUserBatasHariStuck,
+  getUserPackageRates,
+  setUserPackageRates,
   getUserRevisionSettings,
   setUserRevisionSettings,
   getSavedTheme,
@@ -94,8 +100,19 @@ import {
   cloneDefaultRevisionSettings,
   computeBookRevisionInfo,
   getBookRevisionMapKey,
+  getLogsForBook,
   normalizeRevisionSettings,
 } from './utils/revisionHelpers';
+import {
+  cloneDefaultPackageRates,
+  normalizePackageRates,
+  willGainFirstCountedRevisionForCreate,
+} from './utils/packagePricingHelpers';
+import {
+  DEFAULT_BATAS_HARI_STUCK,
+  buildStuckEvaluationMap,
+  normalizeBatasHariStuck,
+} from './utils/stuckHelpers';
 import {
   downloadTemplateXlsx,
 } from './utils/sheetHelpers';
@@ -216,11 +233,19 @@ export default function App() {
   // Filter bulan di Dashboard
   const [selectedMonth, setSelectedMonth] = useState<string>('2026-10');
 
-  // Target bulanan & aturan revisi per Pengguna
+  // Target bulanan, batas Stuck, tarif paket & aturan revisi per Pengguna
   const [monthlyTarget, setMonthlyTarget] = useState<number>(10);
+  const [batasHariStuck, setBatasHariStuck] = useState<number>(DEFAULT_BATAS_HARI_STUCK);
+  const [packageRates, setPackageRates] = useState<PackageRates>(() =>
+    cloneDefaultPackageRates()
+  );
   const [revisionSettings, setRevisionSettings] = useState<RevisionSettings>(() =>
     cloneDefaultRevisionSettings()
   );
+  const [reopenBasicUpgradeState, setReopenBasicUpgradeState] = useState<{
+    prompt: BasicUpgradePromptState;
+    book: BookJob;
+  } | null>(null);
 
   // Dark Mode Theme
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -305,6 +330,8 @@ export default function App() {
         setCustomStatuses([]);
         setLastImport(null);
         setCloudProfileData(null);
+        setBatasHariStuck(DEFAULT_BATAS_HARI_STUCK);
+        setPackageRates(cloneDefaultPackageRates());
         setRevisionSettings(cloneDefaultRevisionSettings());
         setBukuNavigationPreset(null);
         migrationDoneUidRef.current = null;
@@ -380,6 +407,8 @@ export default function App() {
 
     // A. Muat preferensi lokal non-PII yang sudah ada
     setMonthlyTarget(getUserMonthlyTarget(uid, 10));
+    setBatasHariStuck(getUserBatasHariStuck(uid));
+    setPackageRates(getUserPackageRates(uid));
     setRevisionSettings(getUserRevisionSettings(uid));
 
     // B. Ambil & langganan data pengaturan akun di users/{uid}
@@ -390,6 +419,12 @@ export default function App() {
         setCloudProfileData(cloudData);
         if (cloudData.monthlyTarget !== undefined) {
           setMonthlyTarget(cloudData.monthlyTarget);
+        }
+        if (cloudData.batasHariStuck !== undefined) {
+          setBatasHariStuck(normalizeBatasHariStuck(cloudData.batasHariStuck));
+        }
+        if (cloudData.packageRates !== undefined) {
+          setPackageRates(normalizePackageRates(cloudData.packageRates));
         }
         if (cloudData.revisionSettings !== undefined) {
           setRevisionSettings(normalizeRevisionSettings(cloudData.revisionSettings));
@@ -411,6 +446,12 @@ export default function App() {
       setCloudProfileData(cloudData);
       if (cloudData.monthlyTarget !== undefined) {
         setMonthlyTarget(cloudData.monthlyTarget);
+      }
+      if (cloudData.batasHariStuck !== undefined) {
+        setBatasHariStuck(normalizeBatasHariStuck(cloudData.batasHariStuck));
+      }
+      if (cloudData.packageRates !== undefined) {
+        setPackageRates(normalizePackageRates(cloudData.packageRates));
       }
       if (cloudData.revisionSettings !== undefined) {
         setRevisionSettings(normalizeRevisionSettings(cloudData.revisionSettings));
@@ -499,6 +540,8 @@ export default function App() {
   const handleLogin = (user: AuthUser) => {
     setCurrentUser(user);
     setMonthlyTarget(getUserMonthlyTarget(user.uid, 10));
+    setBatasHariStuck(getUserBatasHariStuck(user.uid));
+    setPackageRates(getUserPackageRates(user.uid));
     setRevisionSettings(getUserRevisionSettings(user.uid));
   };
 
@@ -517,6 +560,8 @@ export default function App() {
     setCustomStatuses([]);
     setLastImport(null);
     setCloudProfileData(null);
+    setBatasHariStuck(DEFAULT_BATAS_HARI_STUCK);
+    setPackageRates(cloneDefaultPackageRates());
     setRevisionSettings(cloneDefaultRevisionSettings());
     setBukuNavigationPreset(null);
     migrationDoneUidRef.current = null;
@@ -595,14 +640,21 @@ export default function App() {
   // Handler update buku langsung ke Firestore dengan optimistic update & rollback
   const handleUpdateBook = async (
     targetBook: BookJob,
-    updates: Partial<BookJob>
+    updates: Partial<BookJob>,
+    options?: { skipStatusActivity?: boolean }
   ): Promise<boolean> => {
     if (!currentUser) return false;
 
     const today = getTodayIsoDate();
     const finalUpdates = enrichCompletedBookUpdates(targetBook, updates, today);
+    const statusChanged =
+      updates.statusProgres !== undefined &&
+      updates.statusProgres !== targetBook.statusProgres;
+    const shouldLogStatusActivity = statusChanged && !options?.skipStatusActivity;
 
     const previousBooks = books;
+    const previousActivity = activity;
+    const nowIso = new Date().toISOString();
 
     const optimisticUpdated = computeDerivedBookFields({
       ...targetBook,
@@ -616,6 +668,22 @@ export default function App() {
           : b
       )
     );
+    if (shouldLogStatusActivity) {
+      const nextStatusLabel = finalUpdates.statusProgres || targetBook.statusProgres;
+      setActivity((prev) => [
+        {
+          id: `temp-act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          type: 'book_status',
+          title: `Ubah status: #${targetBook.no} ${targetBook.judul}`,
+          detail: `${targetBook.statusProgres} -> ${nextStatusLabel}`,
+          bookId: targetBook.id,
+          bookNo: targetBook.no,
+          judul: targetBook.judul,
+          createdAt: nowIso,
+        },
+        ...prev,
+      ]);
+    }
     setError(null);
 
     try {
@@ -623,11 +691,27 @@ export default function App() {
         throw new Error('ID dokumen buku tidak ditemukan di Firestore.');
       }
       await updateUserBook(currentUser.uid, targetBook.id, finalUpdates);
+      if (shouldLogStatusActivity) {
+        const nextStatusLabel = finalUpdates.statusProgres || targetBook.statusProgres;
+        void addUserActivity(currentUser.uid, {
+          type: 'book_status',
+          title: `Ubah status: #${targetBook.no} ${targetBook.judul}`,
+          detail: `${targetBook.statusProgres} -> ${nextStatusLabel}`,
+          bookId: targetBook.id,
+          bookNo: targetBook.no,
+          judul: targetBook.judul,
+        }).catch((actErr) =>
+          console.warn('Gagal mencatat aktivitas perubahan status:', actErr)
+        );
+      }
       triggerSavedNotice('Tersimpan');
       return true;
     } catch (err) {
       // Rollback ke state sebelumnya bila penulisan Firestore gagal
       setBooks(previousBooks);
+      if (shouldLogStatusActivity) {
+        setActivity(previousActivity);
+      }
       setError(getFirestoreErrorMessage(err));
       return false;
     }
@@ -817,12 +901,42 @@ export default function App() {
     status: LogStatusType;
   }) => {
     if (!currentUser) return;
+    const nowIso = new Date().toISOString();
+    const tempLogId = `temp-log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const tempActId = `temp-act-log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const bookRef = books.find((b) => b.id === data.bookId || b.no === data.bookNo);
+
+    const optimisticLog: BookLog = {
+      id: tempLogId,
+      ...data,
+      source: 'manual',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const optimisticAct: ActivityEntry = {
+      id: tempActId,
+      type: 'log_created',
+      title: `Log baru: #${data.bookNo} ${bookRef?.judul || ''}`.trim(),
+      detail: `${data.dari} (${data.jenis}): ${data.isi}`,
+      bookId: data.bookId,
+      bookNo: data.bookNo,
+      judul: bookRef?.judul,
+      createdAt: nowIso,
+    };
+
+    const previousLogs = logs;
+    const previousActivity = activity;
+    setLogs((prev) => [optimisticLog, ...prev]);
+    setActivity((prev) => [optimisticAct, ...prev]);
+
     try {
-      await addUserLog(currentUser.uid, {
+      const createdId = await addUserLog(currentUser.uid, {
         ...data,
         source: 'manual',
       });
-      const bookRef = books.find((b) => b.id === data.bookId || b.no === data.bookNo);
+      setLogs((prev) =>
+        prev.map((l) => (l.id === tempLogId ? { ...l, id: createdId } : l))
+      );
       await addUserActivity(currentUser.uid, {
         type: 'log_created',
         title: `Log baru: #${data.bookNo} ${bookRef?.judul || ''}`.trim(),
@@ -832,6 +946,8 @@ export default function App() {
       });
       triggerSavedNotice('Catatan ditambahkan');
     } catch (err) {
+      setLogs(previousLogs);
+      setActivity(previousActivity);
       setError(getFirestoreErrorMessage(err));
     }
   };
@@ -841,11 +957,19 @@ export default function App() {
     updates: Partial<BookLog>
   ): Promise<boolean> => {
     if (!currentUser || !targetLog.id) return false;
+    const previousLogs = logs;
+    const nowIso = new Date().toISOString();
+    setLogs((prev) =>
+      prev.map((l) =>
+        l.id === targetLog.id ? { ...l, ...updates, updatedAt: nowIso } : l
+      )
+    );
     try {
       await updateUserLog(currentUser.uid, targetLog.id, updates);
       triggerSavedNotice('Catatan diperbarui');
       return true;
     } catch (err) {
+      setLogs(previousLogs);
       setError(getFirestoreErrorMessage(err));
       return false;
     }
@@ -854,11 +978,29 @@ export default function App() {
   const handleToggleLogStatus = async (targetLog: BookLog) => {
     if (!currentUser || !targetLog.id) return;
     const prevStatus = targetLog.status;
+    const prevUpdatedAt = targetLog.updatedAt;
     const nextStatus: LogStatusType = prevStatus === 'Baru' ? 'Selesai' : 'Baru';
+    const nowIso = new Date().toISOString();
 
     setLogs((prev) =>
-      prev.map((l) => (l.id === targetLog.id ? { ...l, status: nextStatus } : l))
+      prev.map((l) =>
+        l.id === targetLog.id ? { ...l, status: nextStatus, updatedAt: nowIso } : l
+      )
     );
+    if (nextStatus === 'Selesai') {
+      setActivity((prev) => [
+        {
+          id: `temp-act-done-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          type: 'log_done',
+          title: `Log selesai (#${targetLog.bookNo})`,
+          detail: targetLog.isi,
+          bookId: targetLog.bookId,
+          bookNo: targetLog.bookNo,
+          createdAt: nowIso,
+        },
+        ...prev,
+      ]);
+    }
 
     try {
       await updateUserLog(currentUser.uid, targetLog.id, { status: nextStatus });
@@ -886,7 +1028,11 @@ export default function App() {
       }, 5000);
     } catch (err) {
       setLogs((prev) =>
-        prev.map((l) => (l.id === targetLog.id ? { ...l, status: prevStatus } : l))
+        prev.map((l) =>
+          l.id === targetLog.id
+            ? { ...l, status: prevStatus, updatedAt: prevUpdatedAt }
+            : l
+        )
       );
       setError(getFirestoreErrorMessage(err));
     }
@@ -956,6 +1102,51 @@ export default function App() {
     setMonthlyTarget(target);
     setUserMonthlyTarget(currentUser.uid, target);
     triggerSavedNotice('Tersimpan');
+  };
+
+  // Simpan Batas Hari Stuck
+  const handleSaveBatasHariStuck = (days: number) => {
+    if (!currentUser) return;
+    const normalized = normalizeBatasHariStuck(days);
+    setBatasHariStuck(normalized);
+    setUserBatasHariStuck(currentUser.uid, normalized);
+    triggerSavedNotice('Batas hari Stuck disimpan');
+  };
+
+  // Simpan Tarif per Halaman per Paket
+  const handleSavePackageRates = (next: PackageRates) => {
+    if (!currentUser) return;
+    const normalized = normalizePackageRates(next);
+    setPackageRates(normalized);
+    setUserPackageRates(currentUser.uid, normalized);
+    triggerSavedNotice('Tarif paket disimpan');
+  };
+
+  // Pembaruan Tarif Massal untuk buku yang belum ditagih (plus 1 catatan di tab Log)
+  const handleBulkApplyTariffValues = async (
+    updates: Array<{ book: BookJob; nextNilaiJasa: number }>,
+    reasonLabel: string
+  ): Promise<boolean> => {
+    if (!currentUser || updates.length === 0) return false;
+    const ok = await handleUpdateBooksBatch(
+      updates.map(({ book, nextNilaiJasa }) => ({
+        book,
+        updates: { nilaiJasa: nextNilaiJasa },
+      }))
+    );
+    if (!ok) return false;
+
+    try {
+      await addUserActivity(currentUser.uid, {
+        type: 'tariff_bulk_update',
+        title: `Pembaruan tarif massal (${updates.length} buku)`,
+        detail: `${reasonLabel}: ${updates.length} buku belum ditagih diperbarui nilainya mengikuti tarif paket terbaru.`,
+      });
+    } catch (err) {
+      console.warn('Gagal mencatat log pembaruan tarif massal:', err);
+    }
+    triggerSavedNotice(`${updates.length} buku diperbarui`);
+    return true;
   };
 
   // Simpan Aturan Batas Revisi & Biaya per Paket
@@ -1367,25 +1558,66 @@ export default function App() {
       ];
     }
 
-    const ok = await handleUpdateBook(targetBook, {
-      statusProgres: 'Koreksi Pasca-Final',
-      updateTerakhir: effectiveDate,
-      tglSelesai: null,
-      riwayatFinal: nextHistory,
-    });
+    const ok = await handleUpdateBook(
+      targetBook,
+      {
+        statusProgres: 'Koreksi Pasca-Final',
+        updateTerakhir: effectiveDate,
+        tglSelesai: null,
+        riwayatFinal: nextHistory,
+      },
+      { skipStatusActivity: true }
+    );
     if (!ok) return false;
 
-    try {
-      await addUserLog(currentUser.uid, {
-        bookId: targetBook.id || String(targetBook.no),
+    const nowIso = new Date().toISOString();
+    const tempReopenLogId = `temp-reopen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const reopenIsi = `Dibuka kembali setelah final: ${alasan}`;
+    const bookKeyId = targetBook.id || String(targetBook.no);
+    setLogs((prev) => [
+      {
+        id: tempReopenLogId,
+        bookId: bookKeyId,
         bookNo: targetBook.no,
         tanggal: effectiveDate,
         dari,
-        isi: `Dibuka kembali setelah final: ${alasan}`,
+        isi: reopenIsi,
+        jenis: 'Revisi',
+        status: 'Baru',
+        source: 'manual',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      ...prev,
+    ]);
+    setActivity((prev) => [
+      {
+        id: `temp-act-reopen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: 'book_status',
+        title: `Dibuka kembali: #${targetBook.no} ${targetBook.judul}`,
+        detail: `Koreksi pasca-final (${dari}): ${alasan}`,
+        bookId: targetBook.id,
+        bookNo: targetBook.no,
+        judul: targetBook.judul,
+        createdAt: nowIso,
+      },
+      ...prev,
+    ]);
+
+    try {
+      const createdLogId = await addUserLog(currentUser.uid, {
+        bookId: bookKeyId,
+        bookNo: targetBook.no,
+        tanggal: effectiveDate,
+        dari,
+        isi: reopenIsi,
         jenis: 'Revisi',
         status: 'Baru',
         source: 'manual',
       });
+      setLogs((prev) =>
+        prev.map((l) => (l.id === tempReopenLogId ? { ...l, id: createdLogId } : l))
+      );
       await addUserActivity(currentUser.uid, {
         type: 'book_status',
         title: `Dibuka kembali: #${targetBook.no} ${targetBook.judul}`,
@@ -1398,8 +1630,106 @@ export default function App() {
       console.warn('Gagal menulis catatan/aktivitas pembukaan kembali:', err);
     }
 
+    const existingBookLogs = getLogsForBook(targetBook, logs);
+    if (
+      willGainFirstCountedRevisionForCreate(targetBook, existingBookLogs, {
+        jenis: 'Revisi',
+        dari,
+        isi: reopenIsi,
+      })
+    ) {
+      setReopenBasicUpgradeState({
+        prompt: { bookNo: targetBook.no, bookJudul: targetBook.judul },
+        book: {
+          ...targetBook,
+          statusProgres: 'Koreksi Pasca-Final',
+          updateTerakhir: effectiveDate,
+          tglSelesai: null,
+          riwayatFinal: nextHistory,
+        },
+      });
+    }
+
     triggerSavedNotice('Buku dibuka kembali untuk koreksi');
     return true;
+  };
+
+  // Tindak lanjut manual untuk buku Stuck (reset hitungan Stuck tanpa mengubah status, tulis 1 catatan di Log)
+  const handleFollowUpBook = async (
+    targetBook: BookJob,
+    reason: string
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    const today = getTodayIsoDate();
+    const nowIso = new Date().toISOString();
+    const cleanReason = reason.trim();
+    const isi = cleanReason
+      ? `Sudah ditindaklanjuti: ${cleanReason}`
+      : 'Sudah ditindaklanjuti';
+    const tempLogId = `temp-followup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const tempActId = `temp-act-followup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const bookKeyId = targetBook.id || String(targetBook.no);
+
+    const optimisticLog: BookLog = {
+      id: tempLogId,
+      bookId: bookKeyId,
+      bookNo: targetBook.no,
+      tanggal: today,
+      dari: 'Saya',
+      isi,
+      jenis: 'Info',
+      status: 'Selesai',
+      source: 'manual',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const optimisticActivity: ActivityEntry = {
+      id: tempActId,
+      type: 'book_followup',
+      title: `Sudah ditindaklanjuti: #${targetBook.no} ${targetBook.judul}`,
+      detail: isi,
+      bookId: targetBook.id,
+      bookNo: targetBook.no,
+      judul: targetBook.judul,
+      createdAt: nowIso,
+    };
+
+    const previousLogs = logs;
+    const previousActivity = activity;
+    setLogs((prev) => [optimisticLog, ...prev]);
+    setActivity((prev) => [optimisticActivity, ...prev]);
+    setError(null);
+
+    try {
+      const createdLogId = await addUserLog(currentUser.uid, {
+        bookId: bookKeyId,
+        bookNo: targetBook.no,
+        tanggal: today,
+        dari: 'Saya',
+        isi,
+        jenis: 'Info',
+        status: 'Selesai',
+        source: 'manual',
+      });
+      setLogs((prev) =>
+        prev.map((l) => (l.id === tempLogId ? { ...l, id: createdLogId } : l))
+      );
+      await addUserActivity(currentUser.uid, {
+        type: 'book_followup',
+        title: `Sudah ditindaklanjuti: #${targetBook.no} ${targetBook.judul}`,
+        detail: isi,
+        bookId: targetBook.id,
+        bookNo: targetBook.no,
+        judul: targetBook.judul,
+      });
+      triggerSavedNotice('Tindak lanjut dicatat');
+      return true;
+    } catch (err) {
+      setLogs(previousLogs);
+      setActivity(previousActivity);
+      setError(getFirestoreErrorMessage(err));
+      return false;
+    }
   };
 
   // Tambah Tagihan Tambahan pada buku yang sudah pernah ditagih/lunas
@@ -1502,6 +1832,33 @@ export default function App() {
     });
   }, [books, logs, revisionSettings, cloudProfileData?.statusSelesai]);
 
+  const stuckAlerts = useMemo<StuckAlertItem[]>(() => {
+    const stuckMap = buildStuckEvaluationMap(books, {
+      logs,
+      activity,
+      statusSelesai: cloudProfileData?.statusSelesai,
+      statusGroupOverrides: cloudProfileData?.statusGroupOverrides,
+      batasHariStuck,
+    });
+    const alerts: StuckAlertItem[] = [];
+    books.forEach((book) => {
+      const evaluation = stuckMap.get(getBookRevisionMapKey(book));
+      if (evaluation?.isStuck) {
+        alerts.push({ book, evaluation });
+      }
+    });
+    return alerts.sort(
+      (a, b) => b.evaluation.inactiveDays - a.evaluation.inactiveDays || a.book.no - b.book.no
+    );
+  }, [
+    books,
+    logs,
+    activity,
+    cloudProfileData?.statusSelesai,
+    cloudProfileData?.statusGroupOverrides,
+    batasHariStuck,
+  ]);
+
   // 0. Tampilkan layar muat singkat saat memeriksa sesi Firebase Auth
   if (!isAuthReady) {
     return (
@@ -1557,6 +1914,8 @@ export default function App() {
           urgentNewLogs={urgentNewLogs}
           revisionAlerts={revisionAlerts}
           onSelectRevisionBook={(b) => openBookDetail(b)}
+          stuckAlerts={stuckAlerts}
+          onSelectStuckBook={(b) => openBookDetail(b)}
           onOpenLogBaru={openLogTabOnBaru}
           currentUser={currentUser}
           onLogout={handleLogout}
@@ -1674,7 +2033,9 @@ export default function App() {
                   logs={logs}
                   activity={activity}
                   customStatuses={customStatuses}
+                  statusGroupOverrides={cloudProfileData?.statusGroupOverrides}
                   statusSelesai={cloudProfileData?.statusSelesai}
+                  batasHariStuck={batasHariStuck}
                   revisionSettings={revisionSettings}
                   selectedMonth={selectedMonth}
                   onMonthChange={setSelectedMonth}
@@ -1683,6 +2044,11 @@ export default function App() {
                   onOpenLogBaru={openLogTabOnBaru}
                   onOpenRevisionLimitBooks={() => {
                     setBukuNavigationPreset({ group: 'semua', revisiMencapaiBatasOnly: true });
+                    setActiveTab('buku');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  onOpenStuckBooks={() => {
+                    setBukuNavigationPreset({ group: 'semua', stuckOnly: true });
                     setActiveTab('buku');
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
@@ -1705,6 +2071,7 @@ export default function App() {
                   onQuickStatusChange={(book, nextStatus) => {
                     void handleQuickStatusChange(book, nextStatus);
                   }}
+                  onFollowUpBook={handleFollowUpBook}
                   hideNominals={hideNominals}
                   onToggleHideNominals={() => setHideNominals((prev) => !prev)}
                 />
@@ -1715,11 +2082,14 @@ export default function App() {
               <BukuTab
                 books={books}
                 logs={logs}
+                activity={activity}
                 customStatuses={customStatuses}
                 statusGroupOverrides={cloudProfileData?.statusGroupOverrides}
                 statusDiSaya={cloudProfileData?.statusDiSaya}
                 statusSelesai={cloudProfileData?.statusSelesai}
+                batasHariStuck={batasHariStuck}
                 revisionSettings={revisionSettings}
+                packageRates={packageRates}
                 onSelectBook={(b) => openBookDetail(b)}
                 onAddNewBook={handleAddNewBook}
                 onOpenImport={() => setIsWorkbookImportOpen(true)}
@@ -1727,6 +2097,7 @@ export default function App() {
                   void handleQuickStatusChange(book, nextStatus);
                 }}
                 onReopenBook={handleReopenBook}
+                onFollowUpBook={handleFollowUpBook}
                 initialStatusFilter={initialStatusFilter}
                 onClearInitialStatusFilter={() => setInitialStatusFilter(null)}
                 navigationPreset={bukuNavigationPreset}
@@ -1739,6 +2110,8 @@ export default function App() {
                 books={books}
                 logs={logs}
                 revisionSettings={revisionSettings}
+                packageRates={packageRates}
+                onUpdateBook={handleUpdateBook}
                 onOpenBookCatatan={(b) => openBookDetail(b, 'catatan')}
                 onCreateLog={handleCreateLog}
                 onUpdateLog={handleUpdateLog}
@@ -1783,6 +2156,11 @@ export default function App() {
                 logs={logs}
                 statusSelesai={cloudProfileData?.statusSelesai}
                 revisionSettings={revisionSettings}
+                packageRates={packageRates}
+                onOpenSettings={() => {
+                  setActiveTab('akun');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
               />
             )}
 
@@ -1795,12 +2173,20 @@ export default function App() {
                 monthlyTarget={monthlyTarget}
                 onSaveMonthlyTarget={handleSaveMonthlyTarget}
                 books={books}
+                invoices={invoices}
                 logs={logs}
+                activity={activity}
                 lastImport={lastImport}
                 isRollingBackImport={isRollingBackImport}
+                statusGroupOverrides={cloudProfileData?.statusGroupOverrides}
                 statusSelesai={cloudProfileData?.statusSelesai}
+                batasHariStuck={batasHariStuck}
+                onSaveBatasHariStuck={handleSaveBatasHariStuck}
+                packageRates={packageRates}
+                onSavePackageRates={handleSavePackageRates}
                 revisionSettings={revisionSettings}
                 onSaveRevisionSettings={handleSaveRevisionSettings}
+                onBulkApplyTariffValues={handleBulkApplyTariffValues}
                 nextInvoiceNumber={cloudProfileData?.nextInvoiceNumber}
                 computedNextInvoiceSeq={computedNextInvoiceSeq}
                 onSaveNextInvoiceNumber={handleSaveNextInvoiceNumber}
@@ -1825,6 +2211,7 @@ export default function App() {
         onClose={() => setIsAddBookModalOpen(false)}
         onAddBook={handleAddNewBook}
         nextBookNo={nextBookNo}
+        packageRates={packageRates}
       />
 
       {/* Modal Impor Data CSV / Google Sheet (20/22 kolom) */}
@@ -1897,8 +2284,11 @@ export default function App() {
               : []
           }
           activity={activity}
+          statusGroupOverrides={cloudProfileData?.statusGroupOverrides}
           statusSelesai={cloudProfileData?.statusSelesai}
+          batasHariStuck={batasHariStuck}
           revisionSettings={revisionSettings}
+          packageRates={packageRates}
           customStatuses={customStatuses}
           isLoading={loading && books.length === 0}
           initialTab={detailTab}
@@ -1913,10 +2303,25 @@ export default function App() {
           onDeleteBookLog={handleDeleteLog}
           onMarkAllBookLogsDone={handleMarkAllBookLogsDone}
           onReopenBook={handleReopenBook}
+          onFollowUpBook={handleFollowUpBook}
           onAddTagihanTambahan={handleAddTagihanTambahan}
           currentUid={currentUser.uid}
         />
       )}
+
+      {/* Konfirmasi Naik Paket Basic -> Standart setelah Buka Kembali */}
+      <BasicUpgradeModal
+        prompt={reopenBasicUpgradeState?.prompt || null}
+        standartRate={packageRates.Standart}
+        onKeepBasic={() => setReopenBasicUpgradeState(null)}
+        onUpgrade={async () => {
+          const target = reopenBasicUpgradeState?.book;
+          setReopenBasicUpgradeState(null);
+          if (target) {
+            await handleUpdateBook(target, { paket: 'Standart' });
+          }
+        }}
+      />
 
       {/* 4. Toast Global 5 Detik untuk Ubah Status Satu Ketukan + Batalkan */}
       {statusUndoToast && (
