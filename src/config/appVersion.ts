@@ -10,12 +10,17 @@ export interface AppVersionEntry {
  * - "Besar:" menaikkan angka depan dan mereset angka belakang ke 0 (mis. 1.0 -> 2.0)
  * - "Kecil:" menaikkan angka belakang saja (mis. 1.0 -> 1.1 -> 1.2)
  */
-export const APP_VERSION = '5.2';
+export const APP_VERSION = '6.0';
 
 /**
  * Riwayat versi aplikasi (diurutkan dari terbaru ke terlama).
  */
 export const APP_VERSION_HISTORY: readonly AppVersionEntry[] = [
+  {
+    version: '6.0',
+    date: '5 Des 2026',
+    description: 'Ganti pemilih periode Dashboard (Bulan/Semester/Tahun/Semua), selaraskan kartu ringkasan & tren, target periode dinamis, grafik aktivitas adaptif, dan label Kondisi saat ini',
+  },
   {
     version: '5.2',
     date: '5 Des 2026',

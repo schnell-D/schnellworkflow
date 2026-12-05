@@ -3,22 +3,27 @@ import { BarChart3 } from 'lucide-react';
 import { WeeklyDataPoint, StatusDistribution } from '../utils/analytics';
 
 /**
- * 1. Gauge Setengah Lingkaran "Target Bulan Ini"
+ * 1. Gauge Setengah Lingkaran "Target Periode"
  */
 interface TargetGaugeProps {
   completed: number;
-  target: number;
-  monthLabel: string;
+  monthlyTarget: number;
+  monthsInPeriod: number;
+  periodTitle: string;
   onEditTarget?: () => void;
 }
 
 export const TargetGauge: React.FC<TargetGaugeProps> = ({
   completed,
-  target,
-  monthLabel,
+  monthlyTarget,
+  monthsInPeriod,
+  periodTitle,
   onEditTarget,
 }) => {
-  const percentage = target > 0 ? Math.round((completed / target) * 100) : 0;
+  const safeMonthly = Math.max(0, Math.round(monthlyTarget));
+  const safeMonths = Math.max(1, Math.round(monthsInPeriod));
+  const periodTarget = safeMonthly * safeMonths;
+  const percentage = periodTarget > 0 ? Math.round((completed / periodTarget) * 100) : 0;
   const radius = 64;
   const strokeWidth = 12;
   const arcLength = Math.PI * radius;
@@ -38,11 +43,11 @@ export const TargetGauge: React.FC<TargetGaugeProps> = ({
     <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col justify-between h-full">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-            Target Bulan Ini
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+            Target {periodTitle}
           </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-            Buku selesai ({monthLabel}) · berdasarkan tgl selesai
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+            Buku selesai · berdasarkan tgl selesai
           </p>
         </div>
         {onEditTarget && (
@@ -78,17 +83,20 @@ export const TargetGauge: React.FC<TargetGaugeProps> = ({
           />
         </svg>
 
-        <div className="absolute bottom-0 flex flex-col items-center">
+        <div className="flex flex-col items-center -mt-9 text-center">
           <span className="text-3xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white">
             {percentage}%
           </span>
-          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-            {completed} dari target {target} buku
+          <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums leading-snug">
+            {completed} dari target {periodTarget} buku
+          </span>
+          <span className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums leading-snug">
+            {safeMonthly} buku × {safeMonths} bulan = {periodTarget}
           </span>
         </div>
       </div>
 
-      <div className="mt-2 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs gap-2">
+      <div className="mt-2 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between text-xs gap-2">
         <span className="text-slate-500 dark:text-slate-400">Capaian:</span>
         <span
           className="font-bold px-2.5 py-0.5 rounded-full text-[11px]"
@@ -111,13 +119,19 @@ export const TargetGauge: React.FC<TargetGaugeProps> = ({
 };
 
 /**
- * 2. Grafik Batang Mingguan: Buku Masuk vs Buku Selesai Layout
+ * 2. Grafik Batang Aktivitas: Buku Masuk vs Buku Selesai Layout
  */
 interface WeeklyBarChartProps {
   data: WeeklyDataPoint[];
+  subtitle?: string;
+  footerBasis?: string;
 }
 
-export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({ data }) => {
+export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({
+  data,
+  subtitle = 'Buku Masuk vs Selesai Layout',
+  footerBasis = 'Berdasarkan tgl naskah masuk & tgl selesai (resolveBookCompletionDate)',
+}) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   const hasAnyActivity = data.some((d) => d.masuk > 0 || d.selesai > 0);
@@ -126,19 +140,23 @@ export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({ data }) => {
     4
   );
 
+  // Jaga lebar minimum per kolom berpasangan agar angka tidak bertabrakan dan bisa digeser ke samping di HP
+  const colMinWidthPx = data.length > 8 ? 58 : 60;
+  const minTrackWidthPx = data.length * colMinWidthPx;
+
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col justify-between h-full">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
         <div>
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-            Aktivitas Mingguan
+            Aktivitas Masuk vs Selesai
           </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Buku Masuk vs Selesai Layout
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+            {subtitle}
           </p>
         </div>
 
-        <div className="flex items-center gap-4 text-xs font-medium">
+        <div className="flex items-center gap-4 text-xs font-medium shrink-0">
           <div className="flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-sm bg-[#2F6BDE]" />
             <span className="text-slate-600 dark:text-slate-300">Masuk</span>
@@ -151,7 +169,7 @@ export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({ data }) => {
       </div>
 
       {!hasAnyActivity ? (
-        <div className="flex-1 min-h-[176px] flex flex-col items-center justify-center text-center py-6 px-4 rounded-xl bg-slate-50/80 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-800">
+        <div className="flex-1 min-h-[184px] flex flex-col items-center justify-center text-center py-6 px-4 rounded-xl bg-slate-50/80 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-800">
           <BarChart3 className="w-6 h-6 text-slate-400 dark:text-slate-500 mb-2" />
           <p className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
             Belum ada aktivitas pada periode ini
@@ -162,67 +180,76 @@ export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({ data }) => {
         </div>
       ) : (
         <>
-          <div className="w-full h-44 flex items-end justify-between gap-2 pt-6 pb-2 px-1 border-b border-slate-100 dark:border-slate-800">
-            {data.map((week, idx) => {
-              const masukHeightPct =
-                week.masuk > 0 ? Math.max(Math.round((week.masuk / maxValue) * 100), 8) : 0;
-              const selesaiHeightPct =
-                week.selesai > 0 ? Math.max(Math.round((week.selesai / maxValue) * 100), 8) : 0;
-              const isHovered = hoveredIdx === idx;
+          <div className="w-full overflow-x-auto pb-1">
+            <div
+              className="w-full h-48 flex items-end justify-between gap-2 pt-9 pb-2 px-1 border-b border-slate-100 dark:border-slate-800"
+              style={{ minWidth: `${minTrackWidthPx}px` }}
+            >
+              {data.map((bucket, idx) => {
+                const masukHeightPct =
+                  bucket.masuk > 0 ? Math.max(Math.round((bucket.masuk / maxValue) * 100), 8) : 0;
+                const selesaiHeightPct =
+                  bucket.selesai > 0
+                    ? Math.max(Math.round((bucket.selesai / maxValue) * 100), 8)
+                    : 0;
+                const isHovered = hoveredIdx === idx;
 
-              return (
-                <div
-                  key={idx}
-                  className="flex-1 flex flex-col items-center justify-end h-full group cursor-pointer"
-                  onMouseEnter={() => setHoveredIdx(idx)}
-                  onMouseLeave={() => setHoveredIdx(null)}
-                >
-                  <div className="w-full flex items-end justify-center gap-1.5 sm:gap-2.5 h-full relative">
-                    {isHovered && (
-                      <div className="absolute -top-8 bg-slate-900 dark:bg-slate-800 text-white text-[10px] py-1 px-2 rounded-md shadow-md whitespace-nowrap z-20 pointer-events-none tabular-nums">
-                        Masuk: {week.masuk} · Selesai: {week.selesai}
+                return (
+                  <div
+                    key={`${bucket.label}-${idx}`}
+                    className="flex-1 min-w-[52px] flex flex-col items-center justify-end h-full group cursor-pointer"
+                    onMouseEnter={() => setHoveredIdx(idx)}
+                    onMouseLeave={() => setHoveredIdx(null)}
+                    onClick={() => setHoveredIdx((prev) => (prev === idx ? null : idx))}
+                  >
+                    <div className="w-full flex items-end justify-center gap-2 h-full relative">
+                      {isHovered && (
+                        <div className="absolute -top-8 left-1/2 -translate-x-1/2 bg-slate-900 dark:bg-slate-800 text-white text-[10px] py-1 px-2 rounded-md shadow-md whitespace-nowrap z-20 pointer-events-none tabular-nums">
+                          {(bucket.tooltipLabel || bucket.label)}: Masuk {bucket.masuk} · Selesai{' '}
+                          {bucket.selesai}
+                        </div>
+                      )}
+
+                      {/* Batang Masuk */}
+                      <div className="w-4 sm:w-5 bg-slate-100 dark:bg-slate-800/70 rounded-t-md relative flex flex-col justify-end h-full shrink-0">
+                        {bucket.masuk > 0 && (
+                          <div
+                            className="w-full bg-[#2F6BDE] rounded-t-md transition-[height] duration-150 motion-reduce:transition-none relative"
+                            style={{ height: `${masukHeightPct}%` }}
+                          >
+                            <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap tabular-nums">
+                              {bucket.masuk}
+                            </span>
+                          </div>
+                        )}
                       </div>
-                    )}
 
-                    {/* Batang Masuk */}
-                    <div className="w-3.5 sm:w-5 bg-slate-100 dark:bg-slate-800/70 rounded-t-md relative flex flex-col justify-end h-full">
-                      {week.masuk > 0 && (
-                        <div
-                          className="w-full bg-[#2F6BDE] rounded-t-md transition-[height] duration-150 motion-reduce:transition-none relative flex items-center justify-center"
-                          style={{ height: `${masukHeightPct}%` }}
-                        >
-                          <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 absolute -top-4 tabular-nums">
-                            {week.masuk}
-                          </span>
-                        </div>
-                      )}
+                      {/* Batang Selesai */}
+                      <div className="w-4 sm:w-5 bg-slate-100 dark:bg-slate-800/70 rounded-t-md relative flex flex-col justify-end h-full shrink-0">
+                        {bucket.selesai > 0 && (
+                          <div
+                            className="w-full bg-[#1A9E7A] rounded-t-md transition-[height] duration-150 motion-reduce:transition-none relative"
+                            style={{ height: `${selesaiHeightPct}%` }}
+                          >
+                            <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap tabular-nums">
+                              {bucket.selesai}
+                            </span>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
-                    {/* Batang Selesai */}
-                    <div className="w-3.5 sm:w-5 bg-slate-100 dark:bg-slate-800/70 rounded-t-md relative flex flex-col justify-end h-full">
-                      {week.selesai > 0 && (
-                        <div
-                          className="w-full bg-[#1A9E7A] rounded-t-md transition-[height] duration-150 motion-reduce:transition-none relative flex items-center justify-center"
-                          style={{ height: `${selesaiHeightPct}%` }}
-                        >
-                          <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 absolute -top-4 tabular-nums">
-                            {week.selesai}
-                          </span>
-                        </div>
-                      )}
-                    </div>
+                    <span className="text-[10px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-2 text-center whitespace-nowrap">
+                      {bucket.label}
+                    </span>
                   </div>
-
-                  <span className="text-[10px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-2 text-center truncate w-full">
-                    {week.label.split(' ')[0]} {week.label.split(' ')[1]}
-                  </span>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-          <div className="flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500 mt-2">
-            <span>Minggu berjalan berdasarkan tanggal terima &amp; selesai</span>
-            <span className="tabular-nums font-mono">Maks: {maxValue}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500 mt-2 leading-snug">
+            <span>{footerBasis}</span>
+            <span className="tabular-nums font-mono shrink-0">Maks: {maxValue}</span>
           </div>
         </>
       )}
@@ -236,12 +263,14 @@ export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({ data }) => {
 interface StatusDonutChartProps {
   distribution: StatusDistribution[];
   totalBooks: number;
+  basisDescription: string;
   onSelectStatus?: (status: string) => void;
 }
 
 export const StatusDonutChart: React.FC<StatusDonutChartProps> = ({
   distribution,
   totalBooks,
+  basisDescription,
   onSelectStatus,
 }) => {
   const [activeStatus, setActiveStatus] = useState<string | null>(null);
@@ -260,8 +289,8 @@ export const StatusDonutChart: React.FC<StatusDonutChartProps> = ({
         <h3 className="text-sm font-bold text-slate-900 dark:text-white">
           Komposisi Status Progres
         </h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          {totalBooks} buku · Ketuk status untuk memfilter daftar buku
+        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+          {totalBooks} buku · {basisDescription} · Ketuk status untuk memfilter daftar buku
         </p>
       </div>
 

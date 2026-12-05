@@ -19,13 +19,27 @@ import {
 } from 'lucide-react';
 import { ActivityEntry, BookJob, BookLog, InvoiceRecord, KeuanganSubTab, RevisionSettings, StatusProgresType, TabType } from '../types';
 import {
-  getAvailableMonths,
   computeDashboardMetrics,
-  computeWeeklyComparison,
+  computePeriodActivitySeries,
   computeStatusDistribution,
   computeAttentionItems,
+  filterBooksByPeriod,
   SharedAnalyticsOptions,
 } from '../utils/analytics';
+import {
+  DashboardPeriod,
+  DashboardPeriodMode,
+  canStepDashboardPeriodNext,
+  canStepDashboardPeriodPrev,
+  clampDashboardPeriod,
+  formatDashboardPeriodLabel,
+  formatDashboardPeriodShortTitle,
+  getDashboardDataBounds,
+  getEffectiveTargetMonthsCount,
+  getNextDashboardPeriod,
+  getPreviousDashboardPeriod,
+  switchDashboardPeriodMode,
+} from '../utils/dashboardPeriod';
 import {
   formatLogDateShort,
   formatRupiah,
@@ -34,7 +48,6 @@ import {
 } from '../utils/formatters';
 import { buildCombinedStatusList } from '../utils/bookHelpers';
 import { isBookCompletedStatus } from '../utils/invoiceHistoryHelpers';
-import { getBookMasukMonthKey, getBookSelesaiMonthKey } from '../utils/monthlyMetrics';
 import {
   DEFAULT_REVISION_SETTINGS,
   buildLogsByBookKeyMap,
@@ -62,8 +75,8 @@ interface DashboardTabProps {
   statusSelesai?: string;
   batasHariStuck?: number;
   revisionSettings?: RevisionSettings;
-  selectedMonth: string;
-  onMonthChange: (monthKey: string) => void;
+  selectedPeriod: DashboardPeriod;
+  onPeriodChange: (period: DashboardPeriod) => void;
   monthlyTarget: number;
   onTabChange: (tab: TabType) => void;
   onOpenLogBaru?: () => void;
@@ -91,8 +104,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   statusSelesai,
   batasHariStuck = DEFAULT_BATAS_HARI_STUCK,
   revisionSettings = DEFAULT_REVISION_SETTINGS,
-  selectedMonth,
-  onMonthChange,
+  selectedPeriod,
+  onPeriodChange,
   monthlyTarget,
   onTabChange,
   onOpenLogBaru,
@@ -123,17 +136,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     statusGroupOverrides,
     batasHariStuck: resolvedStuckThreshold,
   };
-  const availableMonths = getAvailableMonths(books, sharedOptions);
-  const metrics = computeDashboardMetrics(books, selectedMonth, sharedOptions);
-  const weeklyData = computeWeeklyComparison(books, selectedMonth, sharedOptions);
+  const dataBounds = getDashboardDataBounds(books, {
+    invoices,
+    completionOptions: sharedOptions,
+  });
+  const activePeriod = clampDashboardPeriod(selectedPeriod, dataBounds);
+  const metrics = computeDashboardMetrics(books, activePeriod, sharedOptions);
+  const activitySeries = computePeriodActivitySeries(books, activePeriod, sharedOptions);
   const statusDistribution = computeStatusDistribution(
-    selectedMonth === 'all'
-      ? books
-      : books.filter((b) => {
-          const tm = getBookMasukMonthKey(b);
-          const sm = getBookSelesaiMonthKey(b, sharedOptions);
-          return tm === selectedMonth || sm === selectedMonth;
-        })
+    filterBooksByPeriod(books, activePeriod, sharedOptions)
   );
   const availableStatuses = buildCombinedStatusList(customStatuses);
   const newLogs = logs
@@ -193,29 +204,30 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     return { total, exceeds, atLimit };
   }, [books, logs, statusSelesai, revisionSettings]);
 
-  // Navigasi bulan
-  const currentMonthIndex = availableMonths.findIndex((m) => m.key === selectedMonth);
-  const isAll = selectedMonth === 'all';
-  const currentMonthLabel = isAll
-    ? 'Semua Periode'
-    : availableMonths[currentMonthIndex]?.label || selectedMonth;
+  // Navigasi periode (Bulan | Semester | Tahun | Semua)
+  const isAll = activePeriod.mode === 'all';
+  const currentPeriodLabel = formatDashboardPeriodLabel(activePeriod);
+  const targetMonthsInPeriod = getEffectiveTargetMonthsCount(
+    activePeriod,
+    dataBounds.currentMonthKey
+  );
+  const canPrevPeriod = canStepDashboardPeriodPrev(activePeriod, dataBounds);
+  const canNextPeriod = canStepDashboardPeriodNext(activePeriod, dataBounds);
 
-  const handlePrevMonth = () => {
-    if (availableMonths.length === 0) return;
-    if (isAll) {
-      onMonthChange(availableMonths[availableMonths.length - 1].key);
-    } else if (currentMonthIndex > 0) {
-      onMonthChange(availableMonths[currentMonthIndex - 1].key);
-    }
+  const handlePrevPeriod = () => {
+    if (!canPrevPeriod) return;
+    const prev = getPreviousDashboardPeriod(activePeriod);
+    if (prev) onPeriodChange(clampDashboardPeriod(prev, dataBounds));
   };
 
-  const handleNextMonth = () => {
-    if (availableMonths.length === 0) return;
-    if (isAll) {
-      onMonthChange(availableMonths[0].key);
-    } else if (currentMonthIndex >= 0 && currentMonthIndex < availableMonths.length - 1) {
-      onMonthChange(availableMonths[currentMonthIndex + 1].key);
-    }
+  const handleNextPeriod = () => {
+    if (!canNextPeriod) return;
+    const next = getNextDashboardPeriod(activePeriod);
+    if (next) onPeriodChange(clampDashboardPeriod(next, dataBounds));
+  };
+
+  const handleSwitchMode = (nextMode: DashboardPeriodMode) => {
+    onPeriodChange(switchDashboardPeriodMode(activePeriod, nextMode, dataBounds));
   };
 
   // Render badge delta HANYA bila ada perbandingan valid (tidak pernah menampilkan 0%)
@@ -259,76 +271,111 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* 1. Header 1 Baris (Inline di kanan tanpa kartu terpisah; menumpuk rapi di HP) */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* 1. Header & Pemilih Periode Segmented (Bulan | Semester | Tahun | Semua) */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             Dashboard
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Ringkasan {books.length} proyek buku · {currentMonthLabel}
+            Ringkasan {books.length} proyek buku · {currentPeriodLabel}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <div className="flex items-center flex-1 sm:flex-initial justify-between bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-1 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-end gap-2">
+          {/* Segmented Mode Selector: Bulan | Semester | Tahun | Semua (Semua di paling kanan dan lebih kecil) */}
+          <div
+            role="group"
+            aria-label="Pilih rentang waktu"
+            className="inline-flex items-center bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 p-1 rounded-xl gap-0.5 self-start sm:self-auto"
+          >
+            {(
+              [
+                { mode: 'month', label: 'Bulan' },
+                { mode: 'semester', label: 'Semester' },
+                { mode: 'year', label: 'Tahun' },
+              ] as const
+            ).map((opt) => {
+              const active = activePeriod.mode === opt.mode;
+              return (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  onClick={() => handleSwitchMode(opt.mode)}
+                  aria-pressed={active}
+                  className={`min-h-[34px] px-2.5 sm:px-3 py-1 text-xs font-bold rounded-lg transition-colors duration-150 whitespace-nowrap ${
+                    active
+                      ? 'bg-white dark:bg-slate-900 text-[#2F6BDE] dark:text-blue-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
             <button
               type="button"
-              onClick={handlePrevMonth}
-              disabled={!isAll && currentMonthIndex <= 0}
-              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none"
-              title="Bulan sebelumnya"
-              aria-label="Bulan sebelumnya"
+              onClick={() => handleSwitchMode('all')}
+              aria-pressed={isAll}
+              className={`min-h-[30px] px-2 py-0.5 ml-0.5 text-[11px] font-semibold rounded-lg transition-colors duration-150 whitespace-nowrap ${
+                isAll
+                  ? 'bg-[#2F6BDE] text-white shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
             >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="px-2.5 text-xs font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap text-center min-w-[104px]">
-              {isAll ? 'Semua Bulan' : currentMonthLabel}
-            </span>
-            <button
-              type="button"
-              onClick={handleNextMonth}
-              disabled={!isAll && currentMonthIndex >= availableMonths.length - 1}
-              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none"
-              title="Bulan berikutnya"
-              aria-label="Bulan berikutnya"
-            >
-              <ChevronRight className="w-4 h-4" />
+              Semua
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onMonthChange('all')}
-            className={`min-h-[44px] sm:min-h-[38px] px-3.5 text-xs font-bold rounded-xl transition-colors duration-150 motion-reduce:transition-none border shrink-0 ${
-              isAll
-                ? 'bg-[#2F6BDE] text-white border-[#2F6BDE]'
-                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200/90 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-            }`}
-          >
-            Semua
-          </button>
+          <div className="flex items-center gap-2">
+            {/* Prev / Label / Next */}
+            <div className="flex items-center flex-1 sm:flex-initial justify-between bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-1 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <button
+                type="button"
+                onClick={handlePrevPeriod}
+                disabled={!canPrevPeriod}
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none"
+                title="Periode sebelumnya"
+                aria-label="Periode sebelumnya"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="px-2.5 text-xs font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap text-center min-w-[130px]">
+                {currentPeriodLabel}
+              </span>
+              <button
+                type="button"
+                onClick={handleNextPeriod}
+                disabled={!canNextPeriod}
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none"
+                title="Periode berikutnya"
+                aria-label="Periode berikutnya"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
 
-          <button
-            type="button"
-            onClick={handleToggleHideNominals}
-            aria-pressed={hideNominals}
-            aria-label={hideNominals ? 'Tampilkan nominal' : 'Sembunyikan nominal'}
-            title={hideNominals ? 'Tampilkan nominal' : 'Sembunyikan nominal'}
-            className="min-w-[44px] min-h-[44px] sm:min-h-[38px] px-2.5 md:px-3 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 text-xs font-bold shrink-0 transition-colors duration-150 motion-reduce:transition-none shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
-          >
-            {hideNominals ? (
-              <>
-                <EyeOff className="w-4 h-4" />
-                <span className="hidden md:inline">Tampilkan</span>
-              </>
-            ) : (
-              <>
-                <Eye className="w-4 h-4 text-[#2F6BDE] dark:text-blue-400" />
-                <span className="hidden md:inline">Sembunyikan</span>
-              </>
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={handleToggleHideNominals}
+              aria-pressed={hideNominals}
+              aria-label={hideNominals ? 'Tampilkan nominal' : 'Sembunyikan nominal'}
+              title={hideNominals ? 'Tampilkan nominal' : 'Sembunyikan nominal'}
+              className="min-w-[44px] min-h-[44px] sm:min-h-[38px] px-2.5 md:px-3 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 text-xs font-bold shrink-0 transition-colors duration-150 motion-reduce:transition-none shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+            >
+              {hideNominals ? (
+                <>
+                  <EyeOff className="w-4 h-4" />
+                  <span className="hidden md:inline">Tampilkan</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="w-4 h-4 text-[#2F6BDE] dark:text-blue-400" />
+                  <span className="hidden md:inline">Sembunyikan</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -356,7 +403,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               </span>
               <span className="text-[11px] text-slate-400 font-medium">judul</span>
             </div>
-            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block leading-snug mt-0.5">
               berdasarkan tgl naskah masuk
             </span>
           </div>
@@ -384,8 +431,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               </span>
               <span className="text-[11px] text-slate-400 font-medium">proses</span>
             </div>
-            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
-              {isAll ? 'berdasarkan status aktif' : 'tgl masuk s.d. bulan ini'}
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block leading-snug mt-0.5">
+              {isAll
+                ? 'berdasarkan status aktif'
+                : activePeriod.mode === 'month'
+                ? 'tgl masuk s.d. bulan ini'
+                : 'tgl masuk s.d. akhir periode'}
             </span>
           </div>
         </button>
@@ -412,7 +463,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <span className="hidden sm:block text-sm lg:text-[15px] font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white truncate">
               {displayNominal(metrics.ditagihNominal)}
             </span>
-            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block leading-snug mt-0.5">
               berdasarkan tgl invoice
             </span>
           </div>
@@ -440,7 +491,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <span className="hidden sm:block text-sm lg:text-[15px] font-extrabold tracking-tight tabular-nums text-[#1A9E7A] dark:text-emerald-400 truncate">
               {displayNominal(metrics.dibayarNominal)}
             </span>
-            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block leading-snug mt-0.5">
               berdasarkan tgl bayar
             </span>
           </div>
@@ -468,7 +519,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <span className="hidden sm:block text-sm lg:text-[15px] font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white truncate">
               {displayNominal(metrics.belumDitagihNominal)}
             </span>
-            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block leading-snug mt-0.5">
               berdasarkan tgl selesai
             </span>
           </div>
@@ -496,7 +547,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               </span>
               <span className="text-[11px] text-slate-400 font-medium">selesai</span>
             </div>
-            <span className="text-[10px] text-slate-400 dark:text-slate-500 block truncate mt-0.5">
+            <span className="text-[10px] text-slate-400 dark:text-slate-500 block leading-snug mt-0.5">
               berdasarkan tgl selesai
             </span>
           </div>
@@ -529,8 +580,19 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </button>
       )}
 
-      {/* Kartu Ringkas Peringatan: Buku Revisi Mencapai Batas & Buku Stuck */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+      {/* 3. Bagian Kondisi Saat Ini (tidak terpengaruh pemilih periode) */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Kondisi saat ini
+          </span>
+          <span className="text-[11px] text-slate-400 dark:text-slate-500">
+            Status terkini · tidak terpengaruh pemilih periode
+          </span>
+        </div>
+
+        {/* Kartu Ringkas Peringatan: Buku Revisi Mencapai Batas & Buku Stuck */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <button
           type="button"
           onClick={() => {
@@ -791,26 +853,51 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         )}
       </section>
 
-      {/* 4. Grid Analitik 12 Kolom: Target (4 col) & Aktivitas Mingguan (8 col) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-4">
-          <TargetGauge
-            completed={metrics.selesaiCount}
-            target={monthlyTarget}
-            monthLabel={currentMonthLabel}
-            onEditTarget={onOpenSettings}
+      </div>
+
+      {/* 4. Grid Analitik 12 Kolom: Target (4 col) & Aktivitas Masuk vs Selesai (8/12 col) */}
+      {isAll || targetMonthsInPeriod === null ? (
+        <div className="space-y-2">
+          <p className="text-xs text-slate-500 dark:text-slate-400 px-0.5">
+            Target tidak berlaku untuk Semua Periode
+          </p>
+          <WeeklyBarChart
+            data={activitySeries.points}
+            subtitle={activitySeries.subtitle}
+            footerBasis={activitySeries.footerBasis}
           />
         </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-4">
+            <TargetGauge
+              completed={metrics.selesaiCount}
+              monthlyTarget={monthlyTarget}
+              monthsInPeriod={targetMonthsInPeriod}
+              periodTitle={formatDashboardPeriodShortTitle(activePeriod)}
+              onEditTarget={onOpenSettings}
+            />
+          </div>
 
-        <div className="lg:col-span-8">
-          <WeeklyBarChart data={weeklyData} />
+          <div className="lg:col-span-8">
+            <WeeklyBarChart
+              data={activitySeries.points}
+              subtitle={activitySeries.subtitle}
+              footerBasis={activitySeries.footerBasis}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {/* 5. Donut Komposisi Status Progres dengan daftar legenda vertikal */}
       <StatusDonutChart
         distribution={statusDistribution}
         totalBooks={statusDistribution.reduce((acc, curr) => acc + curr.count, 0)}
+        basisDescription={
+          isAll
+            ? 'Basis: seluruh buku (semua periode)'
+            : `Basis: buku masuk atau selesai pada periode ${currentPeriodLabel}`
+        }
         onSelectStatus={(status) => goToBukuFilter(status)}
       />
 

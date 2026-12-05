@@ -122,6 +122,10 @@ import {
   normalizeBellNotificationSettings,
 } from './utils/bellNotificationHelpers';
 import {
+  DashboardPeriod,
+  getDefaultDashboardPeriod,
+} from './utils/dashboardPeriod';
+import {
   downloadTemplateXlsx,
 } from './utils/sheetHelpers';
 import {
@@ -238,8 +242,10 @@ export default function App() {
     setLogStatusUndoToast(null);
   }, []);
 
-  // Filter bulan di Dashboard
-  const [selectedMonth, setSelectedMonth] = useState<string>('2026-10');
+  // Filter periode di Dashboard (bawaan: bulan berjalan)
+  const [selectedPeriod, setSelectedPeriod] = useState<DashboardPeriod>(() =>
+    getDefaultDashboardPeriod()
+  );
 
   // Target bulanan, batas Stuck, tarif paket & aturan revisi per Pengguna
   const [monthlyTarget, setMonthlyTarget] = useState<number>(10);
@@ -2080,8 +2086,8 @@ export default function App() {
                   statusSelesai={cloudProfileData?.statusSelesai}
                   batasHariStuck={batasHariStuck}
                   revisionSettings={revisionSettings}
-                  selectedMonth={selectedMonth}
-                  onMonthChange={setSelectedMonth}
+                  selectedPeriod={selectedPeriod}
+                  onPeriodChange={setSelectedPeriod}
                   monthlyTarget={monthlyTarget}
                   onTabChange={setActiveTab}
                   onOpenLogBaru={openLogTabOnBaru}
