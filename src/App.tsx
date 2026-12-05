@@ -16,6 +16,7 @@ import {
   ActivityEntry,
   LastImportRecord,
   AuthUser,
+  BellNotificationSettings,
   KeuanganSubTab,
   PackageRates,
   RevisionSettings,
@@ -49,6 +50,8 @@ import {
   setUserMonthlyTarget,
   getUserBatasHariStuck,
   setUserBatasHariStuck,
+  getUserBellNotifSettings,
+  setUserBellNotifSettings,
   getUserPackageRates,
   setUserPackageRates,
   getUserRevisionSettings,
@@ -113,6 +116,11 @@ import {
   buildStuckEvaluationMap,
   normalizeBatasHariStuck,
 } from './utils/stuckHelpers';
+import {
+  cloneDefaultBellNotificationSettings,
+  computeBellLogNotifications,
+  normalizeBellNotificationSettings,
+} from './utils/bellNotificationHelpers';
 import {
   downloadTemplateXlsx,
 } from './utils/sheetHelpers';
@@ -236,6 +244,9 @@ export default function App() {
   // Target bulanan, batas Stuck, tarif paket & aturan revisi per Pengguna
   const [monthlyTarget, setMonthlyTarget] = useState<number>(10);
   const [batasHariStuck, setBatasHariStuck] = useState<number>(DEFAULT_BATAS_HARI_STUCK);
+  const [bellNotifSettings, setBellNotifSettings] = useState<BellNotificationSettings>(() =>
+    cloneDefaultBellNotificationSettings()
+  );
   const [packageRates, setPackageRates] = useState<PackageRates>(() =>
     cloneDefaultPackageRates()
   );
@@ -331,6 +342,7 @@ export default function App() {
         setLastImport(null);
         setCloudProfileData(null);
         setBatasHariStuck(DEFAULT_BATAS_HARI_STUCK);
+        setBellNotifSettings(cloneDefaultBellNotificationSettings());
         setPackageRates(cloneDefaultPackageRates());
         setRevisionSettings(cloneDefaultRevisionSettings());
         setBukuNavigationPreset(null);
@@ -408,6 +420,7 @@ export default function App() {
     // A. Muat preferensi lokal non-PII yang sudah ada
     setMonthlyTarget(getUserMonthlyTarget(uid, 10));
     setBatasHariStuck(getUserBatasHariStuck(uid));
+    setBellNotifSettings(getUserBellNotifSettings(uid));
     setPackageRates(getUserPackageRates(uid));
     setRevisionSettings(getUserRevisionSettings(uid));
 
@@ -422,6 +435,9 @@ export default function App() {
         }
         if (cloudData.batasHariStuck !== undefined) {
           setBatasHariStuck(normalizeBatasHariStuck(cloudData.batasHariStuck));
+        }
+        if (cloudData.bellNotifSettings !== undefined) {
+          setBellNotifSettings(normalizeBellNotificationSettings(cloudData.bellNotifSettings));
         }
         if (cloudData.packageRates !== undefined) {
           setPackageRates(normalizePackageRates(cloudData.packageRates));
@@ -449,6 +465,9 @@ export default function App() {
       }
       if (cloudData.batasHariStuck !== undefined) {
         setBatasHariStuck(normalizeBatasHariStuck(cloudData.batasHariStuck));
+      }
+      if (cloudData.bellNotifSettings !== undefined) {
+        setBellNotifSettings(normalizeBellNotificationSettings(cloudData.bellNotifSettings));
       }
       if (cloudData.packageRates !== undefined) {
         setPackageRates(normalizePackageRates(cloudData.packageRates));
@@ -1071,6 +1090,29 @@ export default function App() {
     }
   };
 
+  // Tandai semua catatan yang saat ini tampil di lonceng sebagai dibaca (status = 'Selesai')
+  const handleMarkAllBellLogsRead = async (logIds: string[]) => {
+    if (!currentUser || logIds.length === 0) return;
+    const idSet = new Set(logIds);
+    const previousLogs = logs;
+    const nowIso = new Date().toISOString();
+
+    setLogs((prev) =>
+      prev.map((l) =>
+        l.id && idSet.has(l.id) ? { ...l, status: 'Selesai', updatedAt: nowIso } : l
+      )
+    );
+    setError(null);
+
+    try {
+      await markAllBookLogsDone(currentUser.uid, logIds);
+      triggerSavedNotice(`${logIds.length} catatan lonceng ditandai dibaca`);
+    } catch (err) {
+      setLogs(previousLogs);
+      setError(getFirestoreErrorMessage(err));
+    }
+  };
+
   const handleRollbackLastImport = async (importId: string) => {
     if (!currentUser || !importId) return;
     setIsRollingBackImport(true);
@@ -1111,6 +1153,15 @@ export default function App() {
     setBatasHariStuck(normalized);
     setUserBatasHariStuck(currentUser.uid, normalized);
     triggerSavedNotice('Batas hari Stuck disimpan');
+  };
+
+  // Simpan Pengaturan Notifikasi Lonceng
+  const handleSaveBellNotifSettings = (next: BellNotificationSettings) => {
+    if (!currentUser) return;
+    const normalized = normalizeBellNotificationSettings(next);
+    setBellNotifSettings(normalized);
+    setUserBellNotifSettings(currentUser.uid, normalized);
+    triggerSavedNotice('Pengaturan notifikasi lonceng disimpan');
   };
 
   // Simpan Tarif per Halaman per Paket
@@ -1783,29 +1834,17 @@ export default function App() {
     [invoices, books]
   );
 
-  const { newLogsCount, urgentNewLogs } = useMemo(() => {
-    const bookMap = new Map<string, BookJob>();
-    books.forEach((b) => {
-      if (b.id) bookMap.set(b.id, b);
-    });
-    const baruList = logs
-      .filter((l) => l.status === 'Baru')
-      .sort((a, b) => {
-        const rank = (l: BookLog) =>
-          (l.jenis === 'Masalah' ? 4 : 0) +
-          (l.dari === 'Penerbit' || l.dari === 'Penulis' ? 2 : 0);
-        const diff = rank(b) - rank(a);
-        if (diff !== 0) return diff;
-        return (b.tanggal || '').localeCompare(a.tanggal || '');
-      });
-    return {
-      newLogsCount: baruList.length,
-      urgentNewLogs: baruList.map((log) => ({
-        log,
-        book: bookMap.get(log.bookId),
-      })),
-    };
-  }, [logs, books]);
+  // Hitungan badge tab Log tetap menghitung SEMUA catatan Baru (tidak ikut tersaring oleh aturan lonceng)
+  const newLogsCount = useMemo(
+    () => logs.filter((l) => l.status === 'Baru').length,
+    [logs]
+  );
+
+  // Hitungan dan pengelompokan catatan untuk ikon lonceng sesuai aturan penting & pengaturan pengguna
+  const bellNotificationData = useMemo(
+    () => computeBellLogNotifications(logs, books, bellNotifSettings),
+    [logs, books, bellNotifSettings]
+  );
 
   const revisionAlerts = useMemo<RevisionAlertItem[]>(() => {
     const logsByBookKey = buildLogsByBookKeyMap(books, logs);
@@ -1911,11 +1950,15 @@ export default function App() {
           isRefreshing={isRefreshing}
           diSayaCount={diSayaCount}
           newLogsCount={newLogsCount}
-          urgentNewLogs={urgentNewLogs}
+          bellLogGroups={bellNotificationData.groups}
+          bellNewLogsCount={bellNotificationData.totalBellLogsCount}
+          bellLogIds={bellNotificationData.bellLogIds}
           revisionAlerts={revisionAlerts}
           onSelectRevisionBook={(b) => openBookDetail(b)}
           stuckAlerts={stuckAlerts}
           onSelectStuckBook={(b) => openBookDetail(b)}
+          onSelectBellLogBook={(b) => openBookDetail(b, 'catatan')}
+          onMarkAllBellLogsRead={handleMarkAllBellLogsRead}
           onOpenLogBaru={openLogTabOnBaru}
           currentUser={currentUser}
           onLogout={handleLogout}
@@ -2182,6 +2225,8 @@ export default function App() {
                 statusSelesai={cloudProfileData?.statusSelesai}
                 batasHariStuck={batasHariStuck}
                 onSaveBatasHariStuck={handleSaveBatasHariStuck}
+                bellNotifSettings={bellNotifSettings}
+                onSaveBellNotifSettings={handleSaveBellNotifSettings}
                 packageRates={packageRates}
                 onSavePackageRates={handleSavePackageRates}
                 revisionSettings={revisionSettings}

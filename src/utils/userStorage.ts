@@ -3,11 +3,17 @@
  * Tidak menyimpan token, API key rahasia, atau data pribadi (nama/email/foto) di localStorage.
  */
 
-import { PackageRates, RevisionNote, RevisionSettings } from '../types';
+import {
+  BellNotificationSettings,
+  PackageRates,
+  RevisionNote,
+  RevisionSettings,
+} from '../types';
 import { saveUserCloudData, SyncedUserData } from '../services/firebase';
 import { normalizeRevisionSettings } from './revisionHelpers';
 import { DEFAULT_PACKAGE_RATES, normalizePackageRates } from './packagePricingHelpers';
 import { DEFAULT_BATAS_HARI_STUCK, normalizeBatasHariStuck } from './stuckHelpers';
+import { normalizeBellNotificationSettings } from './bellNotificationHelpers';
 
 /**
  * Membaca nilai dari localStorage secara aman dengan try/catch
@@ -206,6 +212,28 @@ export function setUserBatasHariStuck(uid: string, days: number): void {
   }
 }
 
+export function getUserBellNotifSettings(uid: string): BellNotificationSettings {
+  const raw = getUserItem<BellNotificationSettings | null>(
+    uid,
+    'schnell_bell_notif_settings',
+    null
+  );
+  return normalizeBellNotificationSettings(raw);
+}
+
+export function setUserBellNotifSettings(
+  uid: string,
+  settings: BellNotificationSettings
+): void {
+  const normalized = normalizeBellNotificationSettings(settings);
+  setUserItem<BellNotificationSettings>(uid, 'schnell_bell_notif_settings', normalized);
+  if (uid) {
+    saveUserCloudData(uid, { bellNotifSettings: normalized }).catch((err) =>
+      console.warn('Gagal sinkron bellNotifSettings ke Firestore:', err)
+    );
+  }
+}
+
 /**
  * Menerapkan pengaturan cloud Firestore ke cache preferensi lokal
  */
@@ -254,6 +282,13 @@ export function applyCloudUserData(uid: string, data: SyncedUserData): void {
   }
   if (data.batasHariStuck !== undefined) {
     setUserItem(uid, 'schnell_batas_hari_stuck', normalizeBatasHariStuck(data.batasHariStuck));
+  }
+  if (data.bellNotifSettings !== undefined && data.bellNotifSettings !== null) {
+    setUserItem<BellNotificationSettings>(
+      uid,
+      'schnell_bell_notif_settings',
+      normalizeBellNotificationSettings(data.bellNotifSettings)
+    );
   }
   if (data.bukuViewMode) {
     setUserItem(uid, 'schnell_buku_view_mode', data.bukuViewMode);

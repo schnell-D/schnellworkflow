@@ -63,6 +63,13 @@ export type RevisionSettings = Record<PaketType, PaketRevisionSetting>;
 
 export type PackageRates = Record<PaketType, number>;
 
+export type BellAllowedDari = 'Penulis' | 'Editor' | 'Coped' | 'Penerbit' | 'Korektor';
+
+export interface BellNotificationSettings {
+  jenis: Record<LogJenisType, boolean>;
+  dari: Record<BellAllowedDari, boolean>;
+}
+
 export interface FinalHistoryEntry {
   finalKe: number;
   tglSelesai: string | null;

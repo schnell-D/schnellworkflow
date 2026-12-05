@@ -31,6 +31,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import {
   ActivityEntry,
   AuthUser,
+  BellNotificationSettings,
   BookJob,
   BookLog,
   InvoiceRecord,
@@ -46,6 +47,7 @@ import {
   serializeBookForFirestore,
 } from '../utils/bookHelpers';
 import { normalizeRevisionSettings } from '../utils/revisionHelpers';
+import { normalizeBellNotificationSettings } from '../utils/bellNotificationHelpers';
 import { normalizeLogJenis, normalizeLogStatus } from '../config/logConstants';
 import { StatusGroupKey } from '../config/masterData';
 
@@ -421,6 +423,7 @@ export interface SyncedUserData {
   statusSelesai?: string;
   batasHariTerlambat?: number;
   batasHariStuck?: number;
+  bellNotifSettings?: BellNotificationSettings;
   bukuViewMode?: 'daftar' | 'kartu';
   nextInvoiceNumber?: number | null;
   legacyInvoiceTglKirim?: Record<string, string>;
@@ -508,6 +511,9 @@ export async function saveUserCloudData(
     if (!Number.isNaN(batasStuck) && batasStuck >= 1 && batasStuck <= 365) {
       payload.batasHariStuck = Math.round(batasStuck);
     }
+  }
+  if (data.bellNotifSettings !== undefined) {
+    payload.bellNotifSettings = normalizeBellNotificationSettings(data.bellNotifSettings);
   }
   if (data.bukuViewMode !== undefined) {
     payload.bukuViewMode = data.bukuViewMode === 'kartu' ? 'kartu' : 'daftar';

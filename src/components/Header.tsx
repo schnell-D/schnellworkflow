@@ -4,6 +4,7 @@ import { TabType, AuthUser, BookLog, BookJob } from '../types';
 import { formatLogDateShort } from '../utils/formatters';
 import { APP_VERSION, APP_VERSION_HISTORY } from '../config/appVersion';
 import { BookStuckEvaluation } from '../utils/stuckHelpers';
+import { BellBookLogGroup } from '../utils/bellNotificationHelpers';
 
 export interface RevisionAlertItem {
   book: BookJob;
@@ -27,11 +28,15 @@ interface HeaderProps {
   onOpenSettings?: () => void;
   diSayaCount: number;
   newLogsCount?: number;
-  urgentNewLogs?: Array<{ log: BookLog; book?: BookJob }>;
+  bellLogGroups?: BellBookLogGroup[];
+  bellNewLogsCount?: number;
+  bellLogIds?: string[];
   revisionAlerts?: RevisionAlertItem[];
   stuckAlerts?: StuckAlertItem[];
   onSelectRevisionBook?: (book: BookJob) => void;
   onSelectStuckBook?: (book: BookJob) => void;
+  onSelectBellLogBook?: (book: BookJob) => void;
+  onMarkAllBellLogsRead?: (logIds: string[]) => Promise<void> | void;
   onOpenLogBaru?: () => void;
   currentUser: AuthUser | null;
   onLogout: () => void;
@@ -47,18 +52,23 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSettings,
   diSayaCount,
   newLogsCount = 0,
-  urgentNewLogs = [],
+  bellLogGroups = [],
+  bellNewLogsCount = 0,
+  bellLogIds = [],
   revisionAlerts = [],
   stuckAlerts = [],
   onSelectRevisionBook,
   onSelectStuckBook,
+  onSelectBellLogBook,
+  onMarkAllBellLogsRead,
   onOpenLogBaru,
   currentUser,
   onLogout,
 }) => {
-  const totalBellCount = newLogsCount + revisionAlerts.length + stuckAlerts.length;
+  const totalBellCount = bellNewLogsCount + revisionAlerts.length + stuckAlerts.length;
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [isMarkingAllRead, setIsMarkingAllRead] = useState(false);
   const [isVersionOpen, setIsVersionOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -233,16 +243,18 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
 
             {isNotifOpen && (
-              <div className="absolute right-0 mt-2 w-72 sm:w-80 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 py-2 z-50 animate-in fade-in slide-in-from-top-1 duration-150">
+              <div className="absolute right-0 mt-2 w-80 sm:w-96 max-w-[calc(100vw-1.5rem)] bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 py-2 z-50 animate-in fade-in slide-in-from-top-1 duration-150">
                 <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-slate-900 dark:text-white">
                     {totalBellCount > 0 ? `${totalBellCount} Notifikasi` : 'Tidak Ada Notifikasi'}
                   </span>
-                  {newLogsCount > 0 && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300">
-                      {newLogsCount} Baru
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {bellNewLogsCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300 tabular-nums">
+                        {bellNewLogsCount} Catatan Baru
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {revisionAlerts.length > 0 && (
@@ -331,33 +343,75 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                 )}
 
-                {urgentNewLogs.length === 0 ? (
+                {bellLogGroups.length === 0 ? (
                   revisionAlerts.length === 0 && stuckAlerts.length === 0 ? (
                     <div className="px-4 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
-                      Semua catatan log selesai dan tidak ada buku stuck atau revisi mencapai batas.
+                      Tidak ada notifikasi catatan penting, buku stuck, atau revisi mencapai batas.
                     </div>
                   ) : null
                 ) : (
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-52 overflow-y-auto">
-                    {urgentNewLogs.slice(0, 3).map(({ log, book }) => (
-                      <div key={log.id} className="px-4 py-2.5 space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-[10px] font-bold">
-                          <span className="text-blue-600 dark:text-blue-400 truncate">
-                            {book ? `#${book.no} ${book.judul}` : `#${log.bookNo}`}
-                          </span>
-                          <span className="text-slate-400 shrink-0">
-                            {formatLogDateShort(log.tanggal)}
-                          </span>
+                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    {bellLogGroups.map((group) => (
+                      <div key={group.groupKey} className="py-1.5">
+                        <div className="px-4 py-1.5 bg-slate-50/80 dark:bg-slate-800/40">
+                          <p className="text-[11px] font-extrabold text-slate-900 dark:text-white leading-snug">
+                            {group.headline}
+                          </p>
                         </div>
-                        <p className="text-xs text-slate-700 dark:text-slate-300 line-clamp-2">
-                          <span className="font-bold">[{log.dari} · {log.jenis}]</span> {log.isi}
-                        </p>
+                        <div className="divide-y divide-slate-100/80 dark:divide-slate-800/60">
+                          {group.items.map(({ log, canonicalDari, jenis }) => (
+                            <button
+                              key={log.id || `${group.groupKey}-${log.isi}-${log.tanggal}`}
+                              type="button"
+                              onClick={() => {
+                                setIsNotifOpen(false);
+                                if (group.book && onSelectBellLogBook) {
+                                  onSelectBellLogBook(group.book);
+                                } else if (onOpenLogBaru) {
+                                  onOpenLogBaru();
+                                } else {
+                                  onTabChange('log');
+                                }
+                              }}
+                              className="w-full px-4 py-2 text-left hover:bg-blue-50/60 dark:hover:bg-slate-800/70 transition-colors space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[10px] font-bold">
+                                <span className="text-blue-700 dark:text-blue-400 truncate">
+                                  {canonicalDari} · {jenis}
+                                </span>
+                                <span className="text-slate-400 shrink-0 tabular-nums">
+                                  {formatLogDateShort(log.tanggal)}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-700 dark:text-slate-300 line-clamp-2 leading-relaxed">
+                                {log.isi}
+                              </p>
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     ))}
                   </div>
                 )}
 
-                <div className="px-3 pt-2 pb-1 border-t border-slate-100 dark:border-slate-800">
+                <div className="px-3 pt-2 pb-1 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                  {bellLogIds.length > 0 && onMarkAllBellLogsRead && (
+                    <button
+                      type="button"
+                      disabled={isMarkingAllRead}
+                      onClick={async () => {
+                        setIsMarkingAllRead(true);
+                        try {
+                          await onMarkAllBellLogsRead(bellLogIds);
+                        } finally {
+                          setIsMarkingAllRead(false);
+                        }
+                      }}
+                      className="w-full min-h-[36px] py-1.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors disabled:opacity-50"
+                    >
+                      {isMarkingAllRead ? 'Menandai...' : 'Tandai semua dibaca'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

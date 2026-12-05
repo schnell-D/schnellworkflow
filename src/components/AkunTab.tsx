@@ -22,14 +22,18 @@ import {
   ChevronDown,
   Receipt,
   Calculator,
+  Bell,
 } from 'lucide-react';
 import {
   ActivityEntry,
   AuthUser,
+  BellAllowedDari,
+  BellNotificationSettings,
   BookJob,
   BookLog,
   InvoiceRecord,
   LastImportRecord,
+  LogJenisType,
   PackageRates,
   PaketType,
   RevisionSettings,
@@ -65,6 +69,14 @@ import {
   countStuckBooks,
   normalizeBatasHariStuck,
 } from '../utils/stuckHelpers';
+import {
+  BELL_DARI_OPTIONS,
+  BELL_JENIS_OPTIONS,
+  DEFAULT_BELL_NOTIFICATION_SETTINGS,
+  areBellNotificationSettingsEqual,
+  cloneDefaultBellNotificationSettings,
+  normalizeBellNotificationSettings,
+} from '../utils/bellNotificationHelpers';
 import { BulkTariffPreviewModal } from './BulkTariffPreviewModal';
 import {
   FULL_TEMPLATE_COLUMNS,
@@ -104,6 +116,8 @@ interface AkunTabProps {
   onSaveBatasHariTerlambat?: (days: number) => Promise<void> | void;
   batasHariStuck?: number;
   onSaveBatasHariStuck?: (days: number) => Promise<void> | void;
+  bellNotifSettings?: BellNotificationSettings;
+  onSaveBellNotifSettings?: (next: BellNotificationSettings) => Promise<void> | void;
   packageRates?: PackageRates;
   onSavePackageRates?: (next: PackageRates) => Promise<void> | void;
   revisionSettings?: RevisionSettings;
@@ -147,6 +161,8 @@ export const AkunTab: React.FC<AkunTabProps> = ({
   onSaveBatasHariTerlambat,
   batasHariStuck = DEFAULT_BATAS_HARI_STUCK,
   onSaveBatasHariStuck,
+  bellNotifSettings = DEFAULT_BELL_NOTIFICATION_SETTINGS,
+  onSaveBellNotifSettings,
   packageRates = DEFAULT_PACKAGE_RATES,
   onSavePackageRates,
   revisionSettings = DEFAULT_REVISION_SETTINGS,
@@ -617,6 +633,118 @@ export const AkunTab: React.FC<AkunTabProps> = ({
                 </button>
               </div>
             )}
+          </div>
+
+          {/* Notifikasi Lonceng */}
+          <div className="py-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Bell className="w-4 h-4 text-orange-500" />
+                  <span>Notifikasi lonceng</span>
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Pilih jenis dan pengirim catatan berstatus Baru yang ditampilkan di ikon lonceng. Tidak memengaruhi hitungan di tab Log maupun tab Buku.
+                </div>
+              </div>
+              {!areBellNotificationSettingsEqual(
+                bellNotifSettings,
+                DEFAULT_BELL_NOTIFICATION_SETTINGS
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSaveBellNotifSettings?.(cloneDefaultBellNotificationSettings());
+                  }}
+                  className="self-start sm:self-auto min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 shrink-0"
+                >
+                  Reset bawaan
+                </button>
+              )}
+            </div>
+
+            {(() => {
+              const normalizedBell = normalizeBellNotificationSettings(bellNotifSettings);
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700 space-y-2">
+                    <div className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
+                      Jenis
+                    </div>
+                    <div className="space-y-1.5">
+                      {BELL_JENIS_OPTIONS.map((jenis: LogJenisType) => {
+                        const checked = normalizedBell.jenis[jenis];
+                        return (
+                          <label
+                            key={jenis}
+                            className="flex items-center gap-2.5 py-1 px-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-800 cursor-pointer select-none"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const next: BellNotificationSettings = {
+                                  jenis: {
+                                    ...normalizedBell.jenis,
+                                    [jenis]: e.target.checked,
+                                  },
+                                  dari: { ...normalizedBell.dari },
+                                };
+                                onSaveBellNotifSettings?.(next);
+                              }}
+                              className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                            />
+                            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              {jenis}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700 space-y-2">
+                    <div className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
+                      Dari
+                    </div>
+                    <div className="space-y-1.5">
+                      {BELL_DARI_OPTIONS.map((dari: BellAllowedDari) => {
+                        const checked = normalizedBell.dari[dari];
+                        return (
+                          <label
+                            key={dari}
+                            className="flex items-center gap-2.5 py-1 px-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-800 cursor-pointer select-none"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const next: BellNotificationSettings = {
+                                  jenis: { ...normalizedBell.jenis },
+                                  dari: {
+                                    ...normalizedBell.dari,
+                                    [dari]: e.target.checked,
+                                  },
+                                };
+                                onSaveBellNotifSettings?.(next);
+                              }}
+                              className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                            />
+                            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              {dari}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Catatan dari <strong>Saya</strong> maupun catatan tanpa pengirim (<strong>-</strong>) tidak pernah masuk lonceng. Peringatan sistem (batas revisi, buku Stuck, buka kembali) tetap ditampilkan.
+            </p>
           </div>
 
           {/* Nomor Invoice Berikutnya */}

@@ -10,12 +10,17 @@ export interface AppVersionEntry {
  * - "Besar:" menaikkan angka depan dan mereset angka belakang ke 0 (mis. 1.0 -> 2.0)
  * - "Kecil:" menaikkan angka belakang saja (mis. 1.0 -> 1.1 -> 1.2)
  */
-export const APP_VERSION = '5.1';
+export const APP_VERSION = '5.2';
 
 /**
  * Riwayat versi aplikasi (diurutkan dari terbaru ke terlama).
  */
 export const APP_VERSION_HISTORY: readonly AppVersionEntry[] = [
+  {
+    version: '5.2',
+    date: '5 Des 2026',
+    description: 'Saring notifikasi lonceng agar hanya menampilkan catatan penting per buku, tambah tombol Tandai semua dibaca, dan tambah pengaturan Notifikasi lonceng di Akun',
+  },
   {
     version: '5.1',
     date: '2 Des 2026',
