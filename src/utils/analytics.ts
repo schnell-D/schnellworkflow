@@ -1,6 +1,6 @@
-import { BookJob, InvoiceRecord, StatusProgresType, PaketType } from '../types';
-import { StatusGroupKey, resolveStatusGroup } from '../config/masterData';
-import { computeDaysInStatus } from './bookHelpers';
+import { BookJob, InvoiceRecord, RevisionSettings, StatusProgresType, PaketType } from '../types';
+import { PAKET_LIST, StatusGroupKey, resolveStatusGroup } from '../config/masterData';
+import { computeDaysInStatus, normalizeIsoDate } from './bookHelpers';
 import {
   CompletionDateResolveOptions,
   buildInvoiceHistorySections,
@@ -28,6 +28,12 @@ import {
   normalizeToDashboardPeriod,
   parseMonthKey,
 } from './dashboardPeriod';
+import {
+  DEFAULT_REVISION_SETTINGS,
+  buildLogsByBookKeyMap,
+  computeBookRevisionInfo,
+  getBookRevisionMapKey,
+} from './revisionHelpers';
 import {
   BookStuckEvaluation,
   buildStuckEvaluationMap,
@@ -762,5 +768,240 @@ export function computeAttentionItems(
   return {
     items: candidates.slice(0, limit),
     totalCount: candidates.length,
+  };
+}
+
+export interface RecapCompositionItem {
+  label: string;
+  percentage: number;
+  color: string;
+}
+
+export interface PeriodRecapStats {
+  bukuSelesaiCount: number;
+  validHalamanCount: number;
+  totalHalaman: number | null;
+  validDurationCount: number;
+  avgCompletionDays: number | null;
+  avgRevisionsPerBook: number | null;
+  busiestMonth: {
+    monthKey: string;
+    monthName: string;
+    count: number;
+  } | null;
+  withinRevisionLimit: {
+    percent: number;
+    withinCount: number;
+    totalCount: number;
+  } | null;
+  paketComposition: RecapCompositionItem[];
+  kategoriComposition: RecapCompositionItem[];
+}
+
+const PAKET_COLORS: Record<PaketType, string> = {
+  Basic: '#64748B',
+  Standart: '#2F6BDE',
+  Premium: '#1A9E7A',
+};
+
+const KATEGORI_COLORS = [
+  '#2F6BDE',
+  '#1A9E7A',
+  '#6366F1',
+  '#F59E0B',
+  '#0EA5E9',
+  '#94A3B8',
+];
+
+function computeUtcDaysBetweenIso(startIso: string, endIso: string): number | null {
+  const sParts = startIso.split('-').map(Number);
+  const eParts = endIso.split('-').map(Number);
+  if (sParts.length !== 3 || eParts.length !== 3) return null;
+  const startUtc = Date.UTC(sParts[0], sParts[1] - 1, sParts[2]);
+  const endUtc = Date.UTC(eParts[0], eParts[1] - 1, eParts[2]);
+  if (!Number.isFinite(startUtc) || !Number.isFinite(endUtc)) return null;
+  const diffDays = Math.round((endUtc - startUtc) / 86400000);
+  return diffDays >= 0 ? diffDays : null;
+}
+
+/**
+ * Menghitung ringkasan agregat poster Rekap untuk periode Semester atau Tahun.
+ * Memakai fungsi bersama computeSharedMonthlyMetrics, resolveBookCompletionDate,
+ * dan computeBookRevisionInfo. Tidak memuat judul buku, nama orang, nominal uang,
+ * nomor invoice, isi catatan, atau info akun.
+ */
+export function computePeriodRecapStats(
+  allBooks: BookJob[],
+  periodInput: DashboardPeriod | string,
+  options?: SharedAnalyticsOptions & { revisionSettings?: RevisionSettings }
+): PeriodRecapStats {
+  const period = normalizeToDashboardPeriod(periodInput);
+  const completionOptions: CompletionDateResolveOptions = {
+    activity: options?.activity,
+    logs: options?.logs,
+    statusSelesai: options?.statusSelesai,
+  };
+
+  const shared = computeSharedMonthlyMetrics({
+    books: allBooks,
+    invoices: options?.invoices,
+    legacyInvoiceTglKirim: options?.legacyInvoiceTglKirim,
+    selectedMonth: period,
+    completionOptions,
+  });
+
+  const finishedBooks = shared.bukuSelesaiBooks;
+  const bukuSelesaiCount = finishedBooks.length;
+
+  // 1. Total Halaman (hanya dari buku selesai yang memiliki halamanFinal > 0)
+  let totalHalamanSum = 0;
+  let validHalamanCount = 0;
+  for (const book of finishedBooks) {
+    if (typeof book.halamanFinal === 'number' && Number.isFinite(book.halamanFinal) && book.halamanFinal > 0) {
+      totalHalamanSum += Math.round(book.halamanFinal);
+      validHalamanCount++;
+    }
+  }
+  const totalHalaman = validHalamanCount > 0 ? totalHalamanSum : null;
+
+  // 2. Rata-rata hari dari naskah masuk (tglTerima) sampai final (resolveBookCompletionDate)
+  let durationSum = 0;
+  let validDurationCount = 0;
+  for (const book of finishedBooks) {
+    const startIso = normalizeIsoDate(book.tglTerima).value;
+    const endIso = resolveBookCompletionDate(book, completionOptions);
+    if (startIso && endIso) {
+      const diffDays = computeUtcDaysBetweenIso(startIso, endIso);
+      if (diffDays !== null) {
+        durationSum += diffDays;
+        validDurationCount++;
+      }
+    }
+  }
+  const avgCompletionDays =
+    validDurationCount > 0
+      ? Math.round((durationSum / validDurationCount) * 10) / 10
+      : null;
+
+  // 3. Rata-rata putaran koreksi & % selesai tanpa melewati batas revisi
+  const logsMap = buildLogsByBookKeyMap(allBooks, options?.logs ?? []);
+  const revSettings = options?.revisionSettings ?? DEFAULT_REVISION_SETTINGS;
+
+  let totalRevisionSum = 0;
+  let withinLimitCount = 0;
+  const monthCounts = new Map<string, number>();
+  const paketCounts = new Map<PaketType, number>();
+  const kategoriCounts = new Map<string, number>();
+
+  for (const book of finishedBooks) {
+    const bookLogs = logsMap.get(getBookRevisionMapKey(book)) || [];
+    const revInfo = computeBookRevisionInfo(book, bookLogs, revSettings);
+    totalRevisionSum += revInfo.totalRevisi;
+    if (!revInfo.exceedsLimit) {
+      withinLimitCount++;
+    }
+
+    const completionDate = resolveBookCompletionDate(book, completionOptions);
+    const completionMk = getIsoMonthKey(completionDate);
+    if (completionMk) {
+      monthCounts.set(completionMk, (monthCounts.get(completionMk) || 0) + 1);
+    }
+
+    if (PAKET_LIST.includes(book.paket)) {
+      paketCounts.set(book.paket, (paketCounts.get(book.paket) || 0) + 1);
+    }
+
+    const rawKategori = String(book.kategori || '').trim() || 'Lainnya';
+    kategoriCounts.set(rawKategori, (kategoriCounts.get(rawKategori) || 0) + 1);
+  }
+
+  const avgRevisionsPerBook =
+    bukuSelesaiCount > 0
+      ? Math.round((totalRevisionSum / bukuSelesaiCount) * 10) / 10
+      : null;
+
+  const withinRevisionLimit =
+    bukuSelesaiCount > 0
+      ? {
+          percent: Math.round((withinLimitCount / bukuSelesaiCount) * 100),
+          withinCount: withinLimitCount,
+          totalCount: bukuSelesaiCount,
+        }
+      : null;
+
+  // 4. Bulan tersibuk berdasarkan Tgl Selesai
+  let busiestMonth: PeriodRecapStats['busiestMonth'] = null;
+  if (monthCounts.size > 0) {
+    const sortedMonths = Array.from(monthCounts.entries()).sort((a, b) => {
+      if (b[1] !== a[1]) return b[1] - a[1];
+      return a[0].localeCompare(b[0]);
+    });
+    const [topMk, topCount] = sortedMonths[0];
+    const parsed = parseMonthKey(topMk);
+    if (parsed && topCount > 0) {
+      busiestMonth = {
+        monthKey: topMk,
+        monthName: MONTH_NAMES_FULL[parsed.month - 1],
+        count: topCount,
+      };
+    }
+  }
+
+  // 5. Komposisi paket dalam persen
+  const paketComposition: RecapCompositionItem[] =
+    bukuSelesaiCount > 0
+      ? PAKET_LIST.map((pkt) => {
+          const count = paketCounts.get(pkt) || 0;
+          return {
+            label: pkt,
+            percentage: Math.round((count / bukuSelesaiCount) * 100),
+            color: PAKET_COLORS[pkt],
+          };
+        }).filter((item) => item.percentage > 0)
+      : [];
+
+  // 6. Komposisi bidang buku dalam persen (maksimal 5 + Lainnya agar ringkas)
+  let kategoriComposition: RecapCompositionItem[] = [];
+  if (bukuSelesaiCount > 0 && kategoriCounts.size > 0) {
+    const sortedKat = Array.from(kategoriCounts.entries()).sort((a, b) => {
+      if (b[1] !== a[1]) return b[1] - a[1];
+      return a[0].localeCompare(b[0]);
+    });
+
+    if (sortedKat.length <= 5) {
+      kategoriComposition = sortedKat.map(([label, count], idx) => ({
+        label,
+        percentage: Math.round((count / bukuSelesaiCount) * 100),
+        color: KATEGORI_COLORS[idx % KATEGORI_COLORS.length],
+      }));
+    } else {
+      const top5 = sortedKat.slice(0, 5);
+      const restCount = sortedKat.slice(5).reduce((sum, [, c]) => sum + c, 0);
+      kategoriComposition = [
+        ...top5.map(([label, count], idx) => ({
+          label,
+          percentage: Math.round((count / bukuSelesaiCount) * 100),
+          color: KATEGORI_COLORS[idx % KATEGORI_COLORS.length],
+        })),
+        {
+          label: 'Lainnya',
+          percentage: Math.round((restCount / bukuSelesaiCount) * 100),
+          color: KATEGORI_COLORS[5],
+        },
+      ];
+    }
+  }
+
+  return {
+    bukuSelesaiCount,
+    validHalamanCount,
+    totalHalaman,
+    validDurationCount,
+    avgCompletionDays,
+    avgRevisionsPerBook,
+    busiestMonth,
+    withinRevisionLimit,
+    paketComposition,
+    kategoriComposition,
   };
 }

@@ -125,15 +125,18 @@ interface WeeklyBarChartProps {
   data: WeeklyDataPoint[];
   subtitle?: string;
   footerBasis?: string;
+  variant?: 'card' | 'embedded';
 }
 
 export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({
   data,
   subtitle = 'Buku Masuk vs Selesai Layout',
   footerBasis = 'Berdasarkan tgl naskah masuk & tgl selesai (resolveBookCompletionDate)',
+  variant = 'card',
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
+  const isEmbedded = variant === 'embedded';
   const hasAnyActivity = data.some((d) => d.masuk > 0 || d.selesai > 0);
   const maxValue = Math.max(
     ...data.map((d) => Math.max(d.masuk, d.selesai)),
@@ -141,11 +144,21 @@ export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({
   );
 
   // Jaga lebar minimum per kolom berpasangan agar angka tidak bertabrakan dan bisa digeser ke samping di HP
-  const colMinWidthPx = data.length > 8 ? 58 : 60;
+  const colMinWidthPx = isEmbedded
+    ? data.length > 8
+      ? 48
+      : 56
+    : data.length > 8
+    ? 58
+    : 60;
   const minTrackWidthPx = data.length * colMinWidthPx;
 
+  const wrapperClass = isEmbedded
+    ? 'flex flex-col justify-between'
+    : 'bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col justify-between h-full';
+
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col justify-between h-full">
+    <div className={wrapperClass}>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
         <div>
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -169,7 +182,11 @@ export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({
       </div>
 
       {!hasAnyActivity ? (
-        <div className="flex-1 min-h-[184px] flex flex-col items-center justify-center text-center py-6 px-4 rounded-xl bg-slate-50/80 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-800">
+        <div
+          className={`flex-1 ${
+            isEmbedded ? 'min-h-[144px]' : 'min-h-[184px]'
+          } flex flex-col items-center justify-center text-center py-6 px-4 rounded-xl bg-slate-50/80 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-800`}
+        >
           <BarChart3 className="w-6 h-6 text-slate-400 dark:text-slate-500 mb-2" />
           <p className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
             Belum ada aktivitas pada periode ini
@@ -182,7 +199,9 @@ export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({
         <>
           <div className="w-full overflow-x-auto pb-1">
             <div
-              className="w-full h-48 flex items-end justify-between gap-2 pt-9 pb-2 px-1 border-b border-slate-100 dark:border-slate-800"
+              className={`w-full ${
+                isEmbedded ? 'h-40 gap-1.5 pt-8' : 'h-48 gap-2 pt-9'
+              } flex items-end justify-between pb-2 px-1 border-b border-slate-100 dark:border-slate-800`}
               style={{ minWidth: `${minTrackWidthPx}px` }}
             >
               {data.map((bucket, idx) => {
@@ -197,12 +216,18 @@ export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({
                 return (
                   <div
                     key={`${bucket.label}-${idx}`}
-                    className="flex-1 min-w-[52px] flex flex-col items-center justify-end h-full group cursor-pointer"
+                    className={`flex-1 ${
+                      isEmbedded ? 'min-w-[44px]' : 'min-w-[52px]'
+                    } flex flex-col items-center justify-end h-full group cursor-pointer`}
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
                     onClick={() => setHoveredIdx((prev) => (prev === idx ? null : idx))}
                   >
-                    <div className="w-full flex items-end justify-center gap-2 h-full relative">
+                    <div
+                      className={`w-full flex items-end justify-center ${
+                        isEmbedded ? 'gap-1.5' : 'gap-2'
+                      } h-full relative`}
+                    >
                       {isHovered && (
                         <div className="absolute -top-8 left-1/2 -translate-x-1/2 bg-slate-900 dark:bg-slate-800 text-white text-[10px] py-1 px-2 rounded-md shadow-md whitespace-nowrap z-20 pointer-events-none tabular-nums">
                           {(bucket.tooltipLabel || bucket.label)}: Masuk {bucket.masuk} · Selesai{' '}
@@ -211,7 +236,11 @@ export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({
                       )}
 
                       {/* Batang Masuk */}
-                      <div className="w-4 sm:w-5 bg-slate-100 dark:bg-slate-800/70 rounded-t-md relative flex flex-col justify-end h-full shrink-0">
+                      <div
+                        className={`${
+                          isEmbedded ? 'w-3.5 sm:w-4' : 'w-4 sm:w-5'
+                        } bg-slate-100 dark:bg-slate-800/70 rounded-t-md relative flex flex-col justify-end h-full shrink-0`}
+                      >
                         {bucket.masuk > 0 && (
                           <div
                             className="w-full bg-[#2F6BDE] rounded-t-md transition-[height] duration-150 motion-reduce:transition-none relative"
@@ -225,7 +254,11 @@ export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({
                       </div>
 
                       {/* Batang Selesai */}
-                      <div className="w-4 sm:w-5 bg-slate-100 dark:bg-slate-800/70 rounded-t-md relative flex flex-col justify-end h-full shrink-0">
+                      <div
+                        className={`${
+                          isEmbedded ? 'w-3.5 sm:w-4' : 'w-4 sm:w-5'
+                        } bg-slate-100 dark:bg-slate-800/70 rounded-t-md relative flex flex-col justify-end h-full shrink-0`}
+                      >
                         {bucket.selesai > 0 && (
                           <div
                             className="w-full bg-[#1A9E7A] rounded-t-md transition-[height] duration-150 motion-reduce:transition-none relative"

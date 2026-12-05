@@ -12,6 +12,7 @@ import {
   Coins,
   AlertTriangle,
   ChevronDown,
+  ChevronUp,
   MessageSquareText,
   Activity,
   Eye,
@@ -21,6 +22,7 @@ import { ActivityEntry, BookJob, BookLog, InvoiceRecord, KeuanganSubTab, Revisio
 import {
   computeDashboardMetrics,
   computePeriodActivitySeries,
+  computePeriodRecapStats,
   computeStatusDistribution,
   computeAttentionItems,
   filterBooksByPeriod,
@@ -61,6 +63,7 @@ import {
   normalizeBatasHariStuck,
 } from '../utils/stuckHelpers';
 import { TargetGauge, WeeklyBarChart, StatusDonutChart } from './DashboardCharts';
+import { DashboardRecapPoster } from './DashboardRecapPoster';
 import { StuckBadge } from './StuckBadge';
 import { StuckFollowUpModal } from './StuckFollowUpModal';
 
@@ -122,6 +125,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onToggleHideNominals,
 }) => {
   const [localHideNominals, setLocalHideNominals] = useState<boolean>(true);
+  const [showOperationalDetails, setShowOperationalDetails] = useState<boolean>(false);
   const [followUpModalBook, setFollowUpModalBook] = useState<BookJob | null>(null);
   const hideNominals = hideNominalsProp ?? localHideNominals;
   const handleToggleHideNominals =
@@ -141,8 +145,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     completionOptions: sharedOptions,
   });
   const activePeriod = clampDashboardPeriod(selectedPeriod, dataBounds);
+  const isRecapPeriod = activePeriod.mode === 'year' || activePeriod.mode === 'semester';
   const metrics = computeDashboardMetrics(books, activePeriod, sharedOptions);
   const activitySeries = computePeriodActivitySeries(books, activePeriod, sharedOptions);
+  const recapStats = isRecapPeriod
+    ? computePeriodRecapStats(books, activePeriod, {
+        ...sharedOptions,
+        revisionSettings,
+      })
+    : null;
   const statusDistribution = computeStatusDistribution(
     filterBooksByPeriod(books, activePeriod, sharedOptions)
   );
@@ -227,6 +238,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   };
 
   const handleSwitchMode = (nextMode: DashboardPeriodMode) => {
+    if (nextMode === 'year' || nextMode === 'semester') {
+      setShowOperationalDetails(false);
+    }
     onPeriodChange(switchDashboardPeriodMode(activePeriod, nextMode, dataBounds));
   };
 
@@ -379,6 +393,41 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </div>
       </div>
 
+      {/* Blok Poster Rekap Khusus Periode Tahun & Semester (siap screenshot media sosial) */}
+      {isRecapPeriod && recapStats && (activePeriod.mode === 'year' || activePeriod.mode === 'semester') && (
+        <div className="space-y-4">
+          <DashboardRecapPoster
+            period={activePeriod}
+            stats={recapStats}
+            activitySeries={activitySeries}
+          />
+
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => setShowOperationalDetails((prev) => !prev)}
+              aria-expanded={showOperationalDetails}
+              className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 transition-colors duration-150 motion-reduce:transition-none shadow-[0_1px_2px_rgba(15,23,42,0.03)] whitespace-nowrap"
+            >
+              {showOperationalDetails ? (
+                <>
+                  <ChevronUp className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                  <span>Sembunyikan detail operasional</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                  <span>Tampilkan detail operasional</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Detail Operasional (selalu tampil di Bulan/Semua; di Tahun/Semester disembunyikan di balik tombol) */}
+      {(!isRecapPeriod || showOperationalDetails) && (
+        <div className="space-y-5">
       {/* 2. Strip 6 KPI Ringkas & Dapat Diketuk */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
         {/* KPI 1: Buku Masuk */}
@@ -937,6 +986,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             })}
           </div>
         </section>
+      )}
+        </div>
       )}
 
       {onFollowUpBook && (

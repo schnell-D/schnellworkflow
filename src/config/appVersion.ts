@@ -10,12 +10,17 @@ export interface AppVersionEntry {
  * - "Besar:" menaikkan angka depan dan mereset angka belakang ke 0 (mis. 1.0 -> 2.0)
  * - "Kecil:" menaikkan angka belakang saja (mis. 1.0 -> 1.1 -> 1.2)
  */
-export const APP_VERSION = '6.0';
+export const APP_VERSION = '6.1';
 
 /**
  * Riwayat versi aplikasi (diurutkan dari terbaru ke terlama).
  */
 export const APP_VERSION_HISTORY: readonly AppVersionEntry[] = [
+  {
+    version: '6.1',
+    date: '5 Des 2026',
+    description: 'Tambah tampilan poster Rekap ringkas untuk periode Tahun dan Semester di Dashboard dengan angka gabungan, grafik bulanan, komposisi paket & bidang, dan tombol lipat detail operasional',
+  },
   {
     version: '6.0',
     date: '5 Des 2026',
