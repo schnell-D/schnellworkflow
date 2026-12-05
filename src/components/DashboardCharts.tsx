@@ -1,6 +1,21 @@
-import React, { useState } from 'react';
-import { BarChart3 } from 'lucide-react';
-import { WeeklyDataPoint, StatusDistribution } from '../utils/analytics';
+import React, { useId, useState } from 'react';
+import { BarChart3, TrendingUp } from 'lucide-react';
+import {
+  Area,
+  CartesianGrid,
+  ComposedChart,
+  Line,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  WeeklyDataPoint,
+  StatusDistribution,
+  MonthlyPagesTrendPoint,
+  MonthlyPagesTrendResult,
+} from '../utils/analytics';
 
 /**
  * 1. Gauge Setengah Lingkaran "Target Periode"
@@ -425,5 +440,239 @@ export const StatusDonutChart: React.FC<StatusDonutChartProps> = ({
         </div>
       )}
     </div>
+  );
+};
+
+/**
+ * 4. Grafik Tren Produksi Halaman Bulanan vs Rata-rata 3 Bulan Terakhir (Recharts)
+ */
+interface ProductionTrendChartProps {
+  trend: MonthlyPagesTrendResult;
+}
+
+interface CustomTooltipPayloadItem {
+  payload?: MonthlyPagesTrendPoint;
+}
+
+const ProductionTrendTooltip: React.FC<{
+  active?: boolean;
+  payload?: CustomTooltipPayloadItem[];
+}> = ({ active, payload }) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const point = payload[0]?.payload;
+  if (!point) return null;
+
+  const diff = point.halamanSelesai - point.rataRata3Bulan;
+  const diffPct =
+    point.rataRata3Bulan > 0 && point.halamanSelesai > 0
+      ? Math.round((diff / point.rataRata3Bulan) * 100)
+      : null;
+
+  return (
+    <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg px-3 py-2.5 text-xs space-y-1.5 min-w-[190px]">
+      <div className="font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-1">
+        {point.tooltipLabel}
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+          <span className="w-2 h-2 rounded-full bg-[#2F6BDE]" />
+          <span>Halaman selesai</span>
+        </span>
+        <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+          {point.halamanSelesai.toLocaleString('id-ID')} hlm
+        </span>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+          <span className="w-2.5 h-0.5 bg-[#1A9E7A]" />
+          <span>Rata-rata 3 bln</span>
+        </span>
+        <span className="font-bold text-[#1A9E7A] dark:text-emerald-400 tabular-nums">
+          {point.rataRata3Bulan.toLocaleString('id-ID')} hlm
+        </span>
+      </div>
+      <div className="pt-1 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+        <span>{point.bukuSelesai} buku selesai</span>
+        {diffPct !== null && (
+          <span
+            className={`font-bold ${
+              diffPct >= 0
+                ? 'text-[#1A9E7A] dark:text-emerald-400'
+                : 'text-[#E5484D] dark:text-rose-400'
+            }`}
+          >
+            {diffPct >= 0 ? `+${diffPct}%` : `${diffPct}%`}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const ProductionTrendChart: React.FC<ProductionTrendChartProps> = ({
+  trend,
+}) => {
+  const gradientId = useId().replace(/:/g, '');
+  const hasAnyPages = trend.points.some(
+    (p) => p.halamanSelesai > 0 || p.rataRata3Bulan > 0
+  );
+
+  return (
+    <section className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col justify-between">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <TrendingUp className="w-4 h-4 text-[#2F6BDE] shrink-0" />
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              Tren Produksi Halaman
+            </h3>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+            {trend.subtitle}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 text-xs font-medium shrink-0">
+          <div className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#2F6BDE]" />
+            <span className="text-slate-600 dark:text-slate-300">
+              Halaman Selesai
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-3.5 border-t-2 border-dashed border-[#1A9E7A]" />
+            <span className="text-slate-600 dark:text-slate-300">
+              Rata-rata 3 Bulan
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {!hasAnyPages ? (
+        <div className="min-h-[220px] flex flex-col items-center justify-center text-center py-6 px-4 rounded-xl bg-slate-50/80 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-800">
+          <BarChart3 className="w-6 h-6 text-slate-400 dark:text-slate-500 mb-2" />
+          <p className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
+            Belum ada data halaman final selesai pada rentang ini
+          </p>
+          <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
+            Isi halaman final pada buku selesai untuk melihat tren produksi bulanan.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="w-full h-64 sm:h-72 min-w-0">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart
+                data={trend.points}
+                margin={{ top: 10, right: 12, left: -4, bottom: 2 }}
+              >
+                <defs>
+                  <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#2F6BDE" stopOpacity={0.22} />
+                    <stop offset="100%" stopColor="#2F6BDE" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  vertical={false}
+                  stroke="#94A3B8"
+                  strokeOpacity={0.22}
+                />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 11, fill: '#94A3B8' }}
+                  tickLine={false}
+                  axisLine={false}
+                  dy={6}
+                />
+                <YAxis
+                  width={48}
+                  tick={{ fontSize: 11, fill: '#94A3B8' }}
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(value: number) =>
+                    value >= 1000
+                      ? `${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)}rb`
+                      : String(value)
+                  }
+                />
+                <Tooltip
+                  content={<ProductionTrendTooltip />}
+                  cursor={{
+                    stroke: '#94A3B8',
+                    strokeDasharray: '3 3',
+                    strokeOpacity: 0.45,
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="halamanSelesai"
+                  name="Halaman Selesai"
+                  stroke="#2F6BDE"
+                  strokeWidth={2.25}
+                  fill={`url(#${gradientId})`}
+                  dot={{ r: 3, fill: '#2F6BDE', strokeWidth: 0 }}
+                  activeDot={{
+                    r: 5,
+                    fill: '#2F6BDE',
+                    stroke: '#FFFFFF',
+                    strokeWidth: 2,
+                  }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="rataRata3Bulan"
+                  name="Rata-rata 3 Bulan"
+                  stroke="#1A9E7A"
+                  strokeWidth={2}
+                  strokeDasharray="5 4"
+                  dot={false}
+                  activeDot={{
+                    r: 4,
+                    fill: '#1A9E7A',
+                    stroke: '#FFFFFF',
+                    strokeWidth: 2,
+                  }}
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 leading-snug">
+            <span>Berdasarkan halaman final &amp; tgl selesai</span>
+            {trend.latestPoint && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+                <span>
+                  <strong className="text-slate-700 dark:text-slate-200">
+                    {trend.latestPoint.tooltipLabel}:
+                  </strong>{' '}
+                  {trend.latestPoint.halamanSelesai.toLocaleString('id-ID')} hlm
+                </span>
+                <span>
+                  Rata-rata 3 bln:{' '}
+                  <strong className="text-[#1A9E7A] dark:text-emerald-400">
+                    {trend.latestPoint.rataRata3Bulan.toLocaleString('id-ID')} hlm/bln
+                  </strong>
+                </span>
+                {trend.deltaPercentVsAvg !== null && (
+                  <span
+                    className={`font-bold ${
+                      trend.deltaPercentVsAvg >= 0
+                        ? 'text-[#1A9E7A] dark:text-emerald-400'
+                        : 'text-[#E5484D] dark:text-rose-400'
+                    }`}
+                  >
+                    ({trend.deltaPercentVsAvg >= 0
+                      ? `+${trend.deltaPercentVsAvg}%`
+                      : `${trend.deltaPercentVsAvg}%`}
+                    )
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </section>
   );
 };

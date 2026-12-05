@@ -77,7 +77,6 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
     label: string;
     value: string;
     detail: string;
-    accent?: boolean;
   }> = [
     {
       label: 'Buku Selesai',
@@ -86,7 +85,6 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
           ? stats.bukuSelesaiCount.toLocaleString('id-ID')
           : '-',
       detail: stats.bukuSelesaiCount > 0 ? 'judul selesai' : 'belum ada data',
-      accent: stats.bukuSelesaiCount > 0,
     },
     {
       label: 'Total Halaman',
@@ -150,14 +148,12 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
   return (
     <article
       aria-label={headline}
-      className="w-full max-w-[760px] mx-auto rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_6px_24px_rgba(15,23,42,0.06)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.35)] overflow-hidden"
+      className="w-full max-w-[1280px] mx-auto rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_6px_24px_rgba(15,23,42,0.06)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.35)] overflow-hidden"
     >
-      <div className="h-1.5 w-full bg-gradient-to-r from-[#2F6BDE] via-[#0EA5E9] to-[#1A9E7A]" />
-
-      <div className="p-5 sm:p-7 space-y-6">
+      <div className="p-4 sm:p-6 lg:p-7 space-y-6">
         {/* Header Poster */}
         <header className="text-center space-y-1.5 pt-1">
-          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#2F6BDE] dark:text-blue-400">
+          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">
             Ringkasan Produksi
           </p>
           <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
@@ -168,27 +164,21 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
           </p>
         </header>
 
-        {/* 6 Kartu Ringkasan (2 baris pada desktop, 3 baris pada HP) */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+        {/* 6 Kartu Ringkasan (selalu 3 kolom, 2 baris) */}
+        <div className="grid grid-cols-3 gap-2 sm:gap-3">
           {summaryCards.map((card) => (
             <div
               key={card.label}
-              className="rounded-2xl bg-slate-50/90 dark:bg-slate-800/45 border border-slate-200/75 dark:border-slate-700/70 px-3.5 py-3 flex flex-col justify-between min-h-[88px]"
+              className="min-w-0 rounded-2xl bg-slate-50/90 dark:bg-slate-800/45 border border-slate-200/75 dark:border-slate-700/70 px-2.5 sm:px-4 py-2.5 sm:py-3.5 flex flex-col justify-between min-h-[84px] sm:min-h-[92px]"
             >
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-tight">
+              <span className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-tight">
                 {card.label}
               </span>
-              <div className="mt-1.5">
-                <div
-                  className={`text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums leading-tight ${
-                    card.accent
-                      ? 'text-[#1A9E7A] dark:text-emerald-400'
-                      : 'text-slate-900 dark:text-white'
-                  }`}
-                >
+              <div className="mt-1.5 min-w-0">
+                <div className="text-base sm:text-2xl font-extrabold tracking-tight tabular-nums leading-tight text-slate-900 dark:text-white truncate">
                   {card.value}
                 </div>
-                <span className="text-[11px] text-slate-400 dark:text-slate-500 block mt-0.5 leading-snug tabular-nums">
+                <span className="text-[10px] sm:text-[11px] text-slate-400 dark:text-slate-500 block mt-0.5 leading-snug tabular-nums">
                   {card.detail}
                 </span>
               </div>

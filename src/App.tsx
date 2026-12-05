@@ -1979,7 +1979,13 @@ export default function App() {
         )}
 
       {/* 2. Konten Utama */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-5 sm:py-6">
+      <main
+        className={`flex-1 w-full mx-auto py-5 sm:py-6 ${
+          activeTab === 'dashboard'
+            ? 'max-w-[1328px] px-4 sm:px-5 lg:px-6'
+            : 'max-w-7xl px-3 sm:px-6'
+        }`}
+      >
         {/* Banner Error Firestore yang jelas */}
         {error && (
           <div className="mb-5 p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200 flex items-start justify-between gap-3 shadow-xs animate-fade-in">

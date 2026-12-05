@@ -21,6 +21,7 @@ import {
 import { ActivityEntry, BookJob, BookLog, InvoiceRecord, KeuanganSubTab, RevisionSettings, StatusProgresType, TabType } from '../types';
 import {
   computeDashboardMetrics,
+  computeMonthlyPagesTrendSeries,
   computePeriodActivitySeries,
   computePeriodRecapStats,
   computeStatusDistribution,
@@ -62,7 +63,12 @@ import {
   buildStuckEvaluationMap,
   normalizeBatasHariStuck,
 } from '../utils/stuckHelpers';
-import { TargetGauge, WeeklyBarChart, StatusDonutChart } from './DashboardCharts';
+import {
+  TargetGauge,
+  WeeklyBarChart,
+  StatusDonutChart,
+  ProductionTrendChart,
+} from './DashboardCharts';
 import { DashboardRecapPoster } from './DashboardRecapPoster';
 import { StuckBadge } from './StuckBadge';
 import { StuckFollowUpModal } from './StuckFollowUpModal';
@@ -148,6 +154,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   const isRecapPeriod = activePeriod.mode === 'year' || activePeriod.mode === 'semester';
   const metrics = computeDashboardMetrics(books, activePeriod, sharedOptions);
   const activitySeries = computePeriodActivitySeries(books, activePeriod, sharedOptions);
+  const pagesTrend = computeMonthlyPagesTrendSeries(books, activePeriod, sharedOptions);
   const recapStats = isRecapPeriod
     ? computePeriodRecapStats(books, activePeriod, {
         ...sharedOptions,
@@ -937,6 +944,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* Grafik Tren Produksi Halaman Bulanan vs Rata-rata 3 Bulan Terakhir (Recharts) */}
+      <ProductionTrendChart trend={pagesTrend} />
 
       {/* 5. Donut Komposisi Status Progres dengan daftar legenda vertikal */}
       <StatusDonutChart

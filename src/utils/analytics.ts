@@ -1005,3 +1005,172 @@ export function computePeriodRecapStats(
     kategoriComposition,
   };
 }
+
+export interface MonthlyPagesTrendPoint {
+  monthKey: string;
+  label: string;
+  tooltipLabel: string;
+  halamanSelesai: number;
+  rataRata3Bulan: number;
+  bukuSelesai: number;
+  bukuBerhalamanFinal: number;
+}
+
+export interface MonthlyPagesTrendResult {
+  points: MonthlyPagesTrendPoint[];
+  subtitle: string;
+  latestPoint: MonthlyPagesTrendPoint | null;
+  deltaPercentVsAvg: number | null;
+}
+
+function offsetMonthKey(monthKey: string, deltaMonths: number): string {
+  const parsed = parseMonthKey(monthKey);
+  if (!parsed) return monthKey;
+  const total = parsed.year * 12 + (parsed.month - 1) + deltaMonths;
+  const y = Math.floor(total / 12);
+  const m = (((total % 12) + 12) % 12) + 1;
+  return formatMonthKey(y, m);
+}
+
+/**
+ * Menghitung tren bulanan jumlah halaman selesai (`halamanFinal`) dibandingkan
+ * rata-rata bergerak 3 bulan terakhir (`rataRata3Bulan`), konsisten dengan
+ * `isBookCompletedStatus` & `resolveBookCompletionDate`.
+ */
+export function computeMonthlyPagesTrendSeries(
+  allBooks: BookJob[],
+  periodInput: DashboardPeriod | string,
+  options?: SharedAnalyticsOptions
+): MonthlyPagesTrendResult {
+  const period = normalizeToDashboardPeriod(periodInput);
+  const completionOptions: CompletionDateResolveOptions = {
+    activity: options?.activity,
+    logs: options?.logs,
+    statusSelesai: options?.statusSelesai,
+  };
+  const dataBounds = getDashboardDataBounds(allBooks, {
+    invoices: options?.invoices,
+    completionOptions,
+  });
+
+  // Kelompokkan halaman selesai & jumlah buku selesai per bulan ('YYYY-MM')
+  const pagesByMonth = new Map<string, number>();
+  const finishedBooksByMonth = new Map<string, number>();
+  const finalPagedBooksByMonth = new Map<string, number>();
+  let earliestFinishedMk = '';
+
+  for (const book of allBooks) {
+    if (!isBookCompletedStatus(book.statusProgres, options?.statusSelesai)) continue;
+    const completionDate = resolveBookCompletionDate(book, completionOptions);
+    const mk = getIsoMonthKey(completionDate);
+    if (!mk) continue;
+
+    finishedBooksByMonth.set(mk, (finishedBooksByMonth.get(mk) || 0) + 1);
+    if (
+      typeof book.halamanFinal === 'number' &&
+      Number.isFinite(book.halamanFinal) &&
+      book.halamanFinal > 0
+    ) {
+      pagesByMonth.set(mk, (pagesByMonth.get(mk) || 0) + Math.round(book.halamanFinal));
+      finalPagedBooksByMonth.set(mk, (finalPagedBooksByMonth.get(mk) || 0) + 1);
+    }
+
+    if (!earliestFinishedMk || mk < earliestFinishedMk) {
+      earliestFinishedMk = mk;
+    }
+  }
+
+  let displayStartMk = dataBounds.minMonthKey;
+  let displayEndMk = dataBounds.maxMonthKey;
+  let subtitle = 'Progres bulanan halaman selesai vs rata-rata 3 bulan terakhir';
+
+  if (period.mode === 'month') {
+    const bounds = getPeriodMonthBounds(period)!;
+    displayEndMk = bounds.endMonthKey;
+    const sixMonthsAgo = offsetMonthKey(displayEndMk, -5);
+    const baselineStart = earliestFinishedMk && earliestFinishedMk < dataBounds.minMonthKey
+      ? earliestFinishedMk
+      : dataBounds.minMonthKey;
+    displayStartMk = sixMonthsAgo > baselineStart ? sixMonthsAgo : baselineStart;
+    if (displayStartMk > displayEndMk) displayStartMk = displayEndMk;
+    subtitle = '6 bulan terakhir hingga periode terpilih · basis halaman final & tgl selesai';
+  } else if (period.mode === 'semester' || period.mode === 'year') {
+    const bounds = getPeriodMonthBounds(period)!;
+    displayStartMk = bounds.startMonthKey;
+    displayEndMk = bounds.endMonthKey;
+    subtitle =
+      period.mode === 'semester'
+        ? `Progres per bulan Semester ${period.semester} · ${period.year} vs rata-rata 3 bulan`
+        : `Progres per bulan Tahun ${period.year} vs rata-rata 3 bulan terakhir`;
+  } else {
+    subtitle = 'Seluruh periode · halaman selesai per bulan vs rata-rata 3 bulan terakhir';
+  }
+
+  // Hitung rata-rata bergerak 3 bulan mulai dari bulan data paling awal agar awal periode tetap akurat
+  const historyStartMk =
+    earliestFinishedMk && earliestFinishedMk < displayStartMk
+      ? earliestFinishedMk
+      : displayStartMk;
+  const historyEndMk = displayEndMk >= historyStartMk ? displayEndMk : historyStartMk;
+  const allMonthKeys = enumerateMonthKeys(historyStartMk, historyEndMk);
+
+  const avg3Map = new Map<string, number>();
+  for (let i = 0; i < allMonthKeys.length; i++) {
+    const winStart = Math.max(0, i - 2);
+    let sum = 0;
+    let count = 0;
+    for (let j = winStart; j <= i; j++) {
+      sum += pagesByMonth.get(allMonthKeys[j]) || 0;
+      count++;
+    }
+    avg3Map.set(allMonthKeys[i], count > 0 ? Math.round(sum / count) : 0);
+  }
+
+  const displayKeys = enumerateMonthKeys(displayStartMk, displayEndMk);
+  const showShortYear =
+    displayKeys.length > 12 ||
+    (displayKeys.length > 0 &&
+      displayKeys[0].slice(0, 4) !== displayKeys[displayKeys.length - 1].slice(0, 4));
+
+  const points: MonthlyPagesTrendPoint[] = displayKeys.map((mk) => {
+    const parsed = parseMonthKey(mk)!;
+    const shortName = MONTH_NAMES_SHORT_ID[parsed.month - 1];
+    const fullName = MONTH_NAMES_FULL[parsed.month - 1];
+    const shortYear = String(parsed.year).slice(-2);
+
+    return {
+      monthKey: mk,
+      label: showShortYear ? `${shortName} '${shortYear}` : shortName,
+      tooltipLabel: `${fullName} ${parsed.year}`,
+      halamanSelesai: pagesByMonth.get(mk) || 0,
+      rataRata3Bulan: avg3Map.get(mk) || 0,
+      bukuSelesai: finishedBooksByMonth.get(mk) || 0,
+      bukuBerhalamanFinal: finalPagedBooksByMonth.get(mk) || 0,
+    };
+  });
+
+  // Ambil titik terakhir yang paling relevan (bulan berjalan jika periode menyertakan bulan mendatang)
+  const activePoints = points.filter((p) => p.monthKey <= dataBounds.maxMonthKey);
+  const latestPoint =
+    activePoints.length > 0
+      ? activePoints[activePoints.length - 1]
+      : points.length > 0
+      ? points[points.length - 1]
+      : null;
+
+  let deltaPercentVsAvg: number | null = null;
+  if (latestPoint && latestPoint.rataRata3Bulan > 0 && latestPoint.halamanSelesai > 0) {
+    const pct = Math.round(
+      ((latestPoint.halamanSelesai - latestPoint.rataRata3Bulan) / latestPoint.rataRata3Bulan) *
+        100
+    );
+    deltaPercentVsAvg = pct;
+  }
+
+  return {
+    points,
+    subtitle,
+    latestPoint,
+    deltaPercentVsAvg,
+  };
+}
