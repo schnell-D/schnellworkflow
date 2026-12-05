@@ -304,15 +304,17 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </div>
 
         <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-end gap-2">
-          {/* Segmented Mode Selector: Bulan | Semester | Tahun | Semua (Semua di paling kanan dan lebih kecil) */}
+          {/* Segmented Mode Selector: Mingguan | Bulan | Kuartal | Semester | Tahun | Semua */}
           <div
             role="group"
             aria-label="Pilih rentang waktu"
-            className="inline-flex items-center bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 p-1 rounded-xl gap-0.5 self-start sm:self-auto"
+            className="inline-flex flex-wrap items-center bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 p-1 rounded-xl gap-0.5 self-start sm:self-auto max-w-full"
           >
             {(
               [
+                { mode: 'week', label: 'Minggu' },
                 { mode: 'month', label: 'Bulan' },
+                { mode: 'quarter', label: 'Kuartal' },
                 { mode: 'semester', label: 'Semester' },
                 { mode: 'year', label: 'Tahun' },
               ] as const
@@ -324,7 +326,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   type="button"
                   onClick={() => handleSwitchMode(opt.mode)}
                   aria-pressed={active}
-                  className={`min-h-[34px] px-2.5 sm:px-3 py-1 text-xs font-bold rounded-lg transition-colors duration-150 whitespace-nowrap ${
+                  className={`min-h-[34px] px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-bold rounded-lg transition-colors duration-150 whitespace-nowrap ${
                     active
                       ? 'bg-white dark:bg-slate-900 text-[#2F6BDE] dark:text-blue-400 shadow-xs'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -490,6 +492,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <span className="text-[10px] text-slate-400 dark:text-slate-500 block leading-snug mt-0.5">
               {isAll
                 ? 'berdasarkan status aktif'
+                : activePeriod.mode === 'week'
+                ? 'tgl masuk s.d. akhir minggu'
                 : activePeriod.mode === 'month'
                 ? 'tgl masuk s.d. bulan ini'
                 : 'tgl masuk s.d. akhir periode'}
@@ -931,6 +935,20 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               monthlyTarget={monthlyTarget}
               monthsInPeriod={targetMonthsInPeriod}
               periodTitle={formatDashboardPeriodShortTitle(activePeriod)}
+              targetOverride={
+                activePeriod.mode === 'week'
+                  ? monthlyTarget > 0
+                    ? Math.max(1, Math.round(monthlyTarget / 4))
+                    : 0
+                  : undefined
+              }
+              formulaHint={
+                activePeriod.mode === 'week'
+                  ? `${monthlyTarget} buku/bln ÷ 4 minggu = ${
+                      monthlyTarget > 0 ? Math.max(1, Math.round(monthlyTarget / 4)) : 0
+                    }`
+                  : undefined
+              }
               onEditTarget={onOpenSettings}
             />
           </div>

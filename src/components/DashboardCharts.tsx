@@ -25,6 +25,8 @@ interface TargetGaugeProps {
   monthlyTarget: number;
   monthsInPeriod: number;
   periodTitle: string;
+  targetOverride?: number;
+  formulaHint?: string;
   onEditTarget?: () => void;
 }
 
@@ -33,11 +35,18 @@ export const TargetGauge: React.FC<TargetGaugeProps> = ({
   monthlyTarget,
   monthsInPeriod,
   periodTitle,
+  targetOverride,
+  formulaHint,
   onEditTarget,
 }) => {
   const safeMonthly = Math.max(0, Math.round(monthlyTarget));
   const safeMonths = Math.max(1, Math.round(monthsInPeriod));
-  const periodTarget = safeMonthly * safeMonths;
+  const periodTarget =
+    typeof targetOverride === 'number' && Number.isFinite(targetOverride)
+      ? Math.max(0, Math.round(targetOverride))
+      : safeMonthly * safeMonths;
+  const effectiveFormula =
+    formulaHint || `${safeMonthly} buku × ${safeMonths} bulan = ${periodTarget}`;
   const percentage = periodTarget > 0 ? Math.round((completed / periodTarget) * 100) : 0;
   const radius = 64;
   const strokeWidth = 12;
@@ -106,7 +115,7 @@ export const TargetGauge: React.FC<TargetGaugeProps> = ({
             {completed} dari target {periodTarget} buku
           </span>
           <span className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums leading-snug">
-            {safeMonthly} buku × {safeMonths} bulan = {periodTarget}
+            {effectiveFormula}
           </span>
         </div>
       </div>

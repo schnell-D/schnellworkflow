@@ -1,14 +1,22 @@
 import { BookJob, InvoiceRecord } from '../types';
-import { getTodayIsoDate } from './bookHelpers';
+import { getTodayIsoDate, normalizeIsoDate } from './bookHelpers';
 import {
   CompletionDateResolveOptions,
   resolveBookCompletionDate,
 } from './invoiceHistoryHelpers';
 
-export type DashboardPeriodMode = 'month' | 'semester' | 'year' | 'all';
+export type DashboardPeriodMode =
+  | 'week'
+  | 'month'
+  | 'quarter'
+  | 'semester'
+  | 'year'
+  | 'all';
 
 export type DashboardPeriod =
+  | { mode: 'week'; startDate: string; endDate: string }
   | { mode: 'month'; year: number; month: number }
+  | { mode: 'quarter'; year: number; quarter: 1 | 2 | 3 | 4 }
   | { mode: 'semester'; year: number; semester: 1 | 2 }
   | { mode: 'year'; year: number }
   | { mode: 'all' };
@@ -43,6 +51,26 @@ export const MONTH_NAMES_SHORT_ID = [
   'Des',
 ] as const;
 
+export const WEEKDAY_NAMES_SHORT_ID = [
+  'Sen',
+  'Sel',
+  'Rab',
+  'Kam',
+  'Jum',
+  'Sab',
+  'Min',
+] as const;
+
+export const WEEKDAY_NAMES_FULL_ID = [
+  'Senin',
+  'Selasa',
+  'Rabu',
+  'Kamis',
+  'Jumat',
+  'Sabtu',
+  'Minggu',
+] as const;
+
 export interface PeriodMonthBounds {
   startMonthKey: string;
   endMonthKey: string;
@@ -50,10 +78,15 @@ export interface PeriodMonthBounds {
 }
 
 export interface DashboardDataBounds {
+  minIsoDate: string;
+  maxIsoDate: string;
+  minWeekStart: string;
+  currentWeekStart: string;
   minMonthKey: string;
   maxMonthKey: string;
   minYear: number;
   maxYear: number;
+  currentIsoDate: string;
   currentMonthKey: string;
   currentYear: number;
   currentMonth: number;
@@ -66,6 +99,44 @@ export function extractIsoMonthKey(rawDate: string | null | undefined): string |
   const month = parseInt(trimmed.substring(5, 7), 10);
   if (!Number.isFinite(month) || month < 1 || month > 12) return null;
   return trimmed.substring(0, 7);
+}
+
+export function extractIsoDateKey(rawDate: string | null | undefined): string | null {
+  if (!rawDate || typeof rawDate !== 'string') return null;
+  const trimmed = rawDate.trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    const candidate = trimmed.substring(0, 10);
+    return normalizeIsoDate(candidate).value;
+  }
+  return normalizeIsoDate(trimmed).value;
+}
+
+export function addDaysToIsoDate(isoDate: string, deltaDays: number): string {
+  const parts = isoDate.split('-').map(Number);
+  if (parts.length !== 3) return isoDate;
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Mengembalikan hari Senin ('YYYY-MM-DD') dari minggu ISO (Senin–Minggu) yang memuat `isoDate`.
+ */
+export function getWeekMondayIso(isoDate: string): string {
+  const valid = extractIsoDateKey(isoDate) || getTodayIsoDate();
+  const parts = valid.split('-').map(Number);
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  const dow = dt.getUTCDay(); // 0=Min, 1=Sen, ... 6=Sab
+  const offsetToMon = dow === 0 ? -6 : 1 - dow;
+  return addDaysToIsoDate(valid, offsetToMon);
+}
+
+export function buildWeekPeriodFromDate(isoDate: string): Extract<DashboardPeriod, { mode: 'week' }> {
+  const startDate = getWeekMondayIso(isoDate);
+  const endDate = addDaysToIsoDate(startDate, 6);
+  return { mode: 'week', startDate, endDate };
 }
 
 export function formatMonthKey(year: number, month: number): string {
@@ -115,9 +186,25 @@ export function normalizeToDashboardPeriod(
 
 export function getPeriodMonthBounds(period: DashboardPeriod): PeriodMonthBounds | null {
   if (period.mode === 'all') return null;
+  if (period.mode === 'week') {
+    return {
+      startMonthKey: period.startDate.substring(0, 7),
+      endMonthKey: period.endDate.substring(0, 7),
+      totalCalendarMonths: 1,
+    };
+  }
   if (period.mode === 'month') {
     const mk = formatMonthKey(period.year, period.month);
     return { startMonthKey: mk, endMonthKey: mk, totalCalendarMonths: 1 };
+  }
+  if (period.mode === 'quarter') {
+    const startMonth = (period.quarter - 1) * 3 + 1;
+    const endMonth = startMonth + 2;
+    return {
+      startMonthKey: formatMonthKey(period.year, startMonth),
+      endMonthKey: formatMonthKey(period.year, endMonth),
+      totalCalendarMonths: 3,
+    };
   }
   if (period.mode === 'semester') {
     const startMonth = period.semester === 1 ? 1 : 7;
@@ -137,6 +224,7 @@ export function getPeriodMonthBounds(period: DashboardPeriod): PeriodMonthBounds
 
 /**
  * Fungsi bersama penentu apakah suatu kunci bulan ('YYYY-MM') masuk ke dalam periode terpilih.
+ * Catatan: untuk periode 'week', gunakan `doesIsoDateMatchDashboardPeriod` agar akurat per tanggal.
  */
 export function doesMonthKeyMatchPeriod(
   monthKey: string | null | undefined,
@@ -159,6 +247,11 @@ export function doesIsoDateMatchDashboardPeriod(
 ): boolean {
   const period = normalizeToDashboardPeriod(periodInput);
   if (period.mode === 'all') return true;
+  if (period.mode === 'week') {
+    const isoDate = extractIsoDateKey(rawDate);
+    if (!isoDate) return false;
+    return isoDate >= period.startDate && isoDate <= period.endDate;
+  }
   const monthKey = extractIsoMonthKey(rawDate);
   return doesMonthKeyMatchPeriod(monthKey, period);
 }
@@ -195,20 +288,24 @@ export function getDashboardDataBounds(
     invoices?: readonly InvoiceRecord[];
     completionOptions?: CompletionDateResolveOptions;
     currentMonthKey?: string;
+    currentIsoDate?: string;
   }
 ): DashboardDataBounds {
-  const currentMonthKey = options?.currentMonthKey || getCurrentMonthKey();
+  const currentIsoDate =
+    options?.currentIsoDate ||
+    (options?.currentMonthKey ? `${options.currentMonthKey}-15` : getTodayIsoDate());
+  const currentMonthKey = options?.currentMonthKey || currentIsoDate.substring(0, 7);
   const parsedCurrent = parseMonthKey(currentMonthKey) || {
     year: new Date().getFullYear(),
     month: new Date().getMonth() + 1,
   };
 
-  let earliestMonthKey = '';
+  let earliestIsoDate = '';
   const considerDate = (rawDate: string | null | undefined) => {
-    const mk = extractIsoMonthKey(rawDate);
-    if (!mk) return;
-    if (!earliestMonthKey || mk < earliestMonthKey) {
-      earliestMonthKey = mk;
+    const iso = extractIsoDateKey(rawDate);
+    if (!iso) return;
+    if (!earliestIsoDate || iso < earliestIsoDate) {
+      earliestIsoDate = iso;
     }
   };
 
@@ -225,27 +322,60 @@ export function getDashboardDataBounds(
     considerDate(inv.tglKirim);
   });
 
-  const minMonthKey =
-    earliestMonthKey && earliestMonthKey <= currentMonthKey
-      ? earliestMonthKey
-      : currentMonthKey;
+  const minIsoDate =
+    earliestIsoDate && earliestIsoDate <= currentIsoDate ? earliestIsoDate : currentIsoDate;
+  const minMonthKey = minIsoDate.substring(0, 7);
   const parsedMin = parseMonthKey(minMonthKey) || parsedCurrent;
 
   return {
+    minIsoDate,
+    maxIsoDate: currentIsoDate,
+    minWeekStart: getWeekMondayIso(minIsoDate),
+    currentWeekStart: getWeekMondayIso(currentIsoDate),
     minMonthKey,
     maxMonthKey: currentMonthKey,
     minYear: parsedMin.year,
     maxYear: parsedCurrent.year,
+    currentIsoDate,
     currentMonthKey,
     currentYear: parsedCurrent.year,
     currentMonth: parsedCurrent.month,
   };
 }
 
+function formatWeekRangeLabel(startDate: string, endDate: string): string {
+  const s = startDate.split('-').map(Number);
+  const e = endDate.split('-').map(Number);
+  if (s.length !== 3 || e.length !== 3) return `${startDate} – ${endDate}`;
+  const [sy, sm, sd] = s;
+  const [ey, em, ed] = e;
+  const sMonth = MONTH_NAMES_SHORT_ID[sm - 1] || '';
+  const eMonth = MONTH_NAMES_SHORT_ID[em - 1] || '';
+  if (sy === ey && sm === em) {
+    return `${sd}–${ed} ${eMonth} ${ey}`;
+  }
+  if (sy === ey) {
+    return `${sd} ${sMonth} – ${ed} ${eMonth} ${ey}`;
+  }
+  return `${sd} ${sMonth} ${sy} – ${ed} ${eMonth} ${ey}`;
+}
+
 export function formatDashboardPeriodLabel(period: DashboardPeriod): string {
   if (period.mode === 'all') return 'Semua Periode';
+  if (period.mode === 'week') {
+    return formatWeekRangeLabel(period.startDate, period.endDate);
+  }
   if (period.mode === 'month') {
     return `${MONTH_NAMES_FULL_ID[period.month - 1]} ${period.year}`;
+  }
+  if (period.mode === 'quarter') {
+    const rangeMap: Record<1 | 2 | 3 | 4, string> = {
+      1: 'Jan-Mar',
+      2: 'Apr-Jun',
+      3: 'Jul-Sep',
+      4: 'Okt-Des',
+    };
+    return `Kuartal ${period.quarter} · ${period.year} (${rangeMap[period.quarter]})`;
   }
   if (period.mode === 'semester') {
     const rangeLabel = period.semester === 1 ? 'Jan-Jun' : 'Jul-Des';
@@ -256,8 +386,14 @@ export function formatDashboardPeriodLabel(period: DashboardPeriod): string {
 
 export function formatDashboardPeriodShortTitle(period: DashboardPeriod): string {
   if (period.mode === 'all') return 'Semua Periode';
+  if (period.mode === 'week') {
+    return formatWeekRangeLabel(period.startDate, period.endDate);
+  }
   if (period.mode === 'month') {
     return `${MONTH_NAMES_FULL_ID[period.month - 1]} ${period.year}`;
+  }
+  if (period.mode === 'quarter') {
+    return `Kuartal ${period.quarter} · ${period.year}`;
   }
   if (period.mode === 'semester') {
     return `Semester ${period.semester} · ${period.year}`;
@@ -269,11 +405,29 @@ export function getPreviousDashboardPeriod(
   period: DashboardPeriod
 ): DashboardPeriod | null {
   if (period.mode === 'all') return null;
+  if (period.mode === 'week') {
+    const prevStart = addDaysToIsoDate(period.startDate, -7);
+    return {
+      mode: 'week',
+      startDate: prevStart,
+      endDate: addDaysToIsoDate(prevStart, 6),
+    };
+  }
   if (period.mode === 'month') {
     if (period.month === 1) {
       return { mode: 'month', year: period.year - 1, month: 12 };
     }
     return { mode: 'month', year: period.year, month: period.month - 1 };
+  }
+  if (period.mode === 'quarter') {
+    if (period.quarter === 1) {
+      return { mode: 'quarter', year: period.year - 1, quarter: 4 };
+    }
+    return {
+      mode: 'quarter',
+      year: period.year,
+      quarter: (period.quarter - 1) as 1 | 2 | 3 | 4,
+    };
   }
   if (period.mode === 'semester') {
     if (period.semester === 1) {
@@ -288,11 +442,29 @@ export function getNextDashboardPeriod(
   period: DashboardPeriod
 ): DashboardPeriod | null {
   if (period.mode === 'all') return null;
+  if (period.mode === 'week') {
+    const nextStart = addDaysToIsoDate(period.startDate, 7);
+    return {
+      mode: 'week',
+      startDate: nextStart,
+      endDate: addDaysToIsoDate(nextStart, 6),
+    };
+  }
   if (period.mode === 'month') {
     if (period.month === 12) {
       return { mode: 'month', year: period.year + 1, month: 1 };
     }
     return { mode: 'month', year: period.year, month: period.month + 1 };
+  }
+  if (period.mode === 'quarter') {
+    if (period.quarter === 4) {
+      return { mode: 'quarter', year: period.year + 1, quarter: 1 };
+    }
+    return {
+      mode: 'quarter',
+      year: period.year,
+      quarter: (period.quarter + 1) as 1 | 2 | 3 | 4,
+    };
   }
   if (period.mode === 'semester') {
     if (period.semester === 2) {
@@ -309,6 +481,9 @@ export function canStepDashboardPeriodPrev(
 ): boolean {
   const prev = getPreviousDashboardPeriod(period);
   if (!prev) return false;
+  if (prev.mode === 'week') {
+    return prev.endDate >= bounds.minIsoDate;
+  }
   const prevBounds = getPeriodMonthBounds(prev);
   if (!prevBounds) return false;
   return prevBounds.endMonthKey >= bounds.minMonthKey;
@@ -320,6 +495,9 @@ export function canStepDashboardPeriodNext(
 ): boolean {
   const next = getNextDashboardPeriod(period);
   if (!next) return false;
+  if (next.mode === 'week') {
+    return next.startDate <= bounds.maxIsoDate;
+  }
   const nextBounds = getPeriodMonthBounds(next);
   if (!nextBounds) return false;
   return nextBounds.startMonthKey <= bounds.maxMonthKey;
@@ -330,6 +508,21 @@ export function clampDashboardPeriod(
   bounds: DashboardDataBounds
 ): DashboardPeriod {
   if (period.mode === 'all') return period;
+
+  if (period.mode === 'week') {
+    const normalizedStart = getWeekMondayIso(period.startDate);
+    const clampedStart =
+      normalizedStart < bounds.minWeekStart
+        ? bounds.minWeekStart
+        : normalizedStart > bounds.currentWeekStart
+        ? bounds.currentWeekStart
+        : normalizedStart;
+    return {
+      mode: 'week',
+      startDate: clampedStart,
+      endDate: addDaysToIsoDate(clampedStart, 6),
+    };
+  }
 
   if (period.mode === 'month') {
     const mk = formatMonthKey(period.year, period.month);
@@ -343,6 +536,27 @@ export function clampDashboardPeriod(
     return parsed
       ? { mode: 'month', year: parsed.year, month: parsed.month }
       : { mode: 'month', year: bounds.currentYear, month: bounds.currentMonth };
+  }
+
+  if (period.mode === 'quarter') {
+    const pBounds = getPeriodMonthBounds(period)!;
+    if (pBounds.endMonthKey < bounds.minMonthKey) {
+      const minParsed = parseMonthKey(bounds.minMonthKey)!;
+      return {
+        mode: 'quarter',
+        year: minParsed.year,
+        quarter: (Math.floor((minParsed.month - 1) / 3) + 1) as 1 | 2 | 3 | 4,
+      };
+    }
+    if (pBounds.startMonthKey > bounds.maxMonthKey) {
+      const maxParsed = parseMonthKey(bounds.maxMonthKey)!;
+      return {
+        mode: 'quarter',
+        year: maxParsed.year,
+        quarter: (Math.floor((maxParsed.month - 1) / 3) + 1) as 1 | 2 | 3 | 4,
+      };
+    }
+    return period;
   }
 
   if (period.mode === 'semester') {
@@ -371,6 +585,49 @@ export function clampDashboardPeriod(
   return { mode: 'year', year: clampedYear };
 }
 
+function getAnchorMonthForPeriod(
+  period: Exclude<DashboardPeriod, { mode: 'all' }>,
+  bounds: DashboardDataBounds
+): { year: number; month: number } {
+  if (period.mode === 'week') {
+    const clampedEnd =
+      period.endDate > bounds.maxIsoDate ? bounds.maxIsoDate : period.endDate;
+    const parsed = parseMonthKey(clampedEnd.substring(0, 7));
+    return parsed || { year: bounds.currentYear, month: bounds.currentMonth };
+  }
+  if (period.mode === 'month') {
+    return { year: period.year, month: period.month };
+  }
+  if (period.mode === 'quarter') {
+    const targetMk = formatMonthKey(period.year, period.quarter * 3);
+    const clamped =
+      targetMk > bounds.maxMonthKey
+        ? bounds.maxMonthKey
+        : targetMk < bounds.minMonthKey
+        ? bounds.minMonthKey
+        : targetMk;
+    return parseMonthKey(clamped) || { year: period.year, month: period.quarter * 3 };
+  }
+  if (period.mode === 'semester') {
+    const targetMk = formatMonthKey(period.year, period.semester === 1 ? 6 : 12);
+    const clamped =
+      targetMk > bounds.maxMonthKey
+        ? bounds.maxMonthKey
+        : targetMk < bounds.minMonthKey
+        ? bounds.minMonthKey
+        : targetMk;
+    return parseMonthKey(clamped) || { year: period.year, month: period.semester === 1 ? 6 : 12 };
+  }
+  const targetMk = formatMonthKey(period.year, 12);
+  const clamped =
+    targetMk > bounds.maxMonthKey
+      ? bounds.maxMonthKey
+      : targetMk < bounds.minMonthKey
+      ? bounds.minMonthKey
+      : targetMk;
+  return parseMonthKey(clamped) || { year: period.year, month: 12 };
+}
+
 export function switchDashboardPeriodMode(
   currentPeriod: DashboardPeriod,
   nextMode: DashboardPeriodMode,
@@ -382,8 +639,18 @@ export function switchDashboardPeriodMode(
   }
 
   if (currentPeriod.mode === 'all') {
+    if (nextMode === 'week') {
+      return buildWeekPeriodFromDate(bounds.currentIsoDate);
+    }
     if (nextMode === 'month') {
       return { mode: 'month', year: bounds.currentYear, month: bounds.currentMonth };
+    }
+    if (nextMode === 'quarter') {
+      return {
+        mode: 'quarter',
+        year: bounds.currentYear,
+        quarter: (Math.floor((bounds.currentMonth - 1) / 3) + 1) as 1 | 2 | 3 | 4,
+      };
     }
     if (nextMode === 'semester') {
       return {
@@ -395,55 +662,55 @@ export function switchDashboardPeriodMode(
     return { mode: 'year', year: bounds.currentYear };
   }
 
-  if (nextMode === 'month') {
-    let targetMk: string;
-    if (currentPeriod.mode === 'semester') {
-      targetMk = formatMonthKey(
-        currentPeriod.year,
-        currentPeriod.semester === 1 ? 6 : 12
-      );
-    } else {
-      targetMk = formatMonthKey(currentPeriod.year, 12);
+  const anchor = getAnchorMonthForPeriod(currentPeriod, bounds);
+
+  if (nextMode === 'week') {
+    const anchorPeriodBounds = getPeriodMonthBounds(currentPeriod);
+    if (
+      anchorPeriodBounds &&
+      bounds.currentMonthKey >= anchorPeriodBounds.startMonthKey &&
+      bounds.currentMonthKey <= anchorPeriodBounds.endMonthKey
+    ) {
+      return clampDashboardPeriod(buildWeekPeriodFromDate(bounds.currentIsoDate), bounds);
     }
-    const clampedMk =
-      targetMk > bounds.maxMonthKey
-        ? bounds.maxMonthKey
-        : targetMk < bounds.minMonthKey
-        ? bounds.minMonthKey
-        : targetMk;
-    const parsed = parseMonthKey(clampedMk)!;
-    return { mode: 'month', year: parsed.year, month: parsed.month };
+    const lastDayDt = new Date(Date.UTC(anchor.year, anchor.month, 0));
+    const anchorIso = `${anchor.year}-${String(anchor.month).padStart(2, '0')}-${String(
+      lastDayDt.getUTCDate()
+    ).padStart(2, '0')}`;
+    return clampDashboardPeriod(buildWeekPeriodFromDate(anchorIso), bounds);
+  }
+
+  if (nextMode === 'month') {
+    return clampDashboardPeriod(
+      { mode: 'month', year: anchor.year, month: anchor.month },
+      bounds
+    );
+  }
+
+  if (nextMode === 'quarter') {
+    return clampDashboardPeriod(
+      {
+        mode: 'quarter',
+        year: anchor.year,
+        quarter: (Math.floor((anchor.month - 1) / 3) + 1) as 1 | 2 | 3 | 4,
+      },
+      bounds
+    );
   }
 
   if (nextMode === 'semester') {
-    if (currentPeriod.mode === 'month') {
-      return clampDashboardPeriod(
-        {
-          mode: 'semester',
-          year: currentPeriod.year,
-          semester: currentPeriod.month <= 6 ? 1 : 2,
-        },
-        bounds
-      );
-    }
-    // from year
-    const candidateS2: DashboardPeriod = {
-      mode: 'semester',
-      year: currentPeriod.year,
-      semester: 2,
-    };
-    const s2Bounds = getPeriodMonthBounds(candidateS2)!;
-    if (s2Bounds.startMonthKey <= bounds.maxMonthKey) {
-      return clampDashboardPeriod(candidateS2, bounds);
-    }
     return clampDashboardPeriod(
-      { mode: 'semester', year: currentPeriod.year, semester: 1 },
+      {
+        mode: 'semester',
+        year: anchor.year,
+        semester: anchor.month <= 6 ? 1 : 2,
+      },
       bounds
     );
   }
 
   // nextMode === 'year'
-  return clampDashboardPeriod({ mode: 'year', year: currentPeriod.year }, bounds);
+  return clampDashboardPeriod({ mode: 'year', year: anchor.year }, bounds);
 }
 
 /**
@@ -456,6 +723,7 @@ export function getEffectiveTargetMonthsCount(
   currentMonthKey: string = getCurrentMonthKey()
 ): number | null {
   if (period.mode === 'all') return null;
+  if (period.mode === 'week') return 1;
   const bounds = getPeriodMonthBounds(period);
   if (!bounds) return null;
   const effectiveEnd =

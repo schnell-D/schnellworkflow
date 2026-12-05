@@ -9,6 +9,7 @@ import {
 } from './invoiceHistoryHelpers';
 import {
   DashboardPeriod,
+  doesIsoDateMatchDashboardPeriod,
   doesMonthKeyMatchPeriod,
   extractIsoMonthKey,
   normalizeToDashboardPeriod,
@@ -117,11 +118,18 @@ export function computeSharedMonthlyMetrics({
 
   const period = normalizeToDashboardPeriod(selectedMonth);
   const isAll = period.mode === 'all';
+  const isWeek = period.mode === 'week';
+
+  const matchesPeriodDate = (rawDate: string | null | undefined): boolean => {
+    if (isAll) return true;
+    if (isWeek) return doesIsoDateMatchDashboardPeriod(rawDate, period);
+    return doesMonthKeyMatchPeriod(getIsoMonthKey(rawDate), period);
+  };
 
   // 1. Buku Masuk -> tanggal naskah masuk (tglTerima)
   const bukuMasukBooks = isAll
     ? [...books]
-    : books.filter((b) => doesMonthKeyMatchPeriod(getBookMasukMonthKey(b), period));
+    : books.filter((b) => matchesPeriodDate(b.tglTerima));
 
   // 2. Buku Selesai -> status Finish/Selesai, periode ditentukan oleh Tgl Selesai (resolveBookCompletionDate)
   const allFinishedBooks = books.filter((b) =>
@@ -130,14 +138,14 @@ export function computeSharedMonthlyMetrics({
   const bukuSelesaiBooks = isAll
     ? allFinishedBooks
     : allFinishedBooks.filter((b) =>
-        doesMonthKeyMatchPeriod(getBookSelesaiMonthKey(b, resolvedCompletionOptions), period)
+        matchesPeriodDate(resolveBookCompletionDate(b, resolvedCompletionOptions))
       );
 
   // 3. Belum Ditagih / Siap Ditagih -> buku Finish yang belum punya invoice terbit, per periode Tgl Selesai
   const belumDitagihBooks = isAll
     ? [...sections.belumDitagih]
     : sections.belumDitagih.filter((b) =>
-        doesMonthKeyMatchPeriod(getBookSelesaiMonthKey(b, resolvedCompletionOptions), period)
+        matchesPeriodDate(resolveBookCompletionDate(b, resolvedCompletionOptions))
       );
   const belumDitagihCount = belumDitagihBooks.length;
   const belumDitagihNominal = belumDitagihBooks.reduce(
@@ -154,32 +162,24 @@ export function computeSharedMonthlyMetrics({
   // Ditagih -> memakai tanggal invoice (tglInvoice)
   const ditagihGroups = isAll
     ? allActiveInvoiceGroups
-    : allActiveInvoiceGroups.filter((g) =>
-        doesMonthKeyMatchPeriod(getInvoiceDitagihMonthKey(g), period)
-      );
+    : allActiveInvoiceGroups.filter((g) => matchesPeriodDate(g.tglInvoice));
   const ditagihNominal = ditagihGroups.reduce((sum, g) => sum + g.totalTagihan, 0);
 
   // Belum Dibayar (filter periode memakai tglInvoice)
   const belumDibayarGroups = isAll
     ? [...sections.belumDibayar]
-    : sections.belumDibayar.filter((g) =>
-        doesMonthKeyMatchPeriod(getInvoiceDitagihMonthKey(g), period)
-      );
+    : sections.belumDibayar.filter((g) => matchesPeriodDate(g.tglInvoice));
 
   // Dibayar (Lunas) -> memakai tgl bayar (tglDibayar)
   const dibayarGroups = isAll
     ? [...sections.lunas]
-    : sections.lunas.filter((g) =>
-        doesMonthKeyMatchPeriod(getInvoiceDibayarMonthKey(g), period)
-      );
+    : sections.lunas.filter((g) => matchesPeriodDate(g.tglDibayar));
   const dibayarNominal = dibayarGroups.reduce((sum, g) => sum + g.totalTagihan, 0);
 
   // Batal -> memakai tanggal invoice (tglInvoice)
   const batalGroups = isAll
     ? [...sections.batal]
-    : sections.batal.filter((g) =>
-        doesMonthKeyMatchPeriod(getInvoiceDitagihMonthKey(g), period)
-      );
+    : sections.batal.filter((g) => matchesPeriodDate(g.tglInvoice));
 
   return {
     sections,

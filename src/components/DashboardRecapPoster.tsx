@@ -2,6 +2,7 @@ import React from 'react';
 import { ActivitySeriesResult, PeriodRecapStats, RecapCompositionItem } from '../utils/analytics';
 import { DashboardPeriod } from '../utils/dashboardPeriod';
 import { WeeklyBarChart } from './DashboardCharts';
+import { MetricLabelTooltip } from './MetricLabelTooltip';
 
 interface DashboardRecapPosterProps {
   period: Extract<DashboardPeriod, { mode: 'year' | 'semester' }>;
@@ -75,11 +76,14 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
 
   const summaryCards: Array<{
     label: string;
+    definition: string;
     value: string;
     detail: string;
   }> = [
     {
       label: 'Buku Selesai',
+      definition:
+        'Jumlah buku berstatus selesai dengan tanggal selesai di dalam periode terpilih.',
       value:
         stats.bukuSelesaiCount > 0
           ? stats.bukuSelesaiCount.toLocaleString('id-ID')
@@ -88,6 +92,8 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
     },
     {
       label: 'Total Halaman',
+      definition:
+        'Akumulasi halaman final (> 0) dari buku-buku yang selesai pada periode terpilih.',
       value:
         stats.totalHalaman !== null
           ? stats.totalHalaman.toLocaleString('id-ID')
@@ -101,6 +107,8 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
     },
     {
       label: 'Rata-rata Selesai',
+      definition:
+        'Rata-rata selisih hari dari tanggal naskah masuk hingga tanggal selesai pada buku dengan kedua tanggal valid.',
       value:
         stats.avgCompletionDays !== null
           ? `${stats.avgCompletionDays.toLocaleString('id-ID', {
@@ -114,6 +122,8 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
     },
     {
       label: 'Putaran Koreksi',
+      definition:
+        'Rata-rata jumlah catatan revisi pihak luar (Penulis, Editor, Coped, Penerbit) ditambah penyesuaian manual per buku selesai.',
       value:
         stats.avgRevisionsPerBook !== null
           ? `${stats.avgRevisionsPerBook.toLocaleString('id-ID', {
@@ -127,6 +137,8 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
     },
     {
       label: 'Bulan Tersibuk',
+      definition:
+        'Bulan dengan jumlah buku selesai terbanyak berdasarkan tanggal selesai di periode terpilih.',
       value: stats.busiestMonth ? stats.busiestMonth.monthName : '-',
       detail: stats.busiestMonth
         ? `${stats.busiestMonth.count} buku selesai`
@@ -134,6 +146,8 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
     },
     {
       label: 'Dalam Batas Revisi',
+      definition:
+        'Persentase buku selesai yang total revisinya tidak melewati batas revisi gratis pada masing-masing paket.',
       value:
         stats.withinRevisionLimit !== null
           ? `${stats.withinRevisionLimit.percent}%`
@@ -148,7 +162,7 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
   return (
     <article
       aria-label={headline}
-      className="w-full max-w-[1280px] mx-auto rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_6px_24px_rgba(15,23,42,0.06)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.35)] overflow-hidden"
+      className="w-full max-w-[1280px] mx-auto rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_6px_24px_rgba(15,23,42,0.06)] dark:shadow-[0_6px_28px_rgba(0,0,0,0.35)]"
     >
       <div className="p-4 sm:p-6 lg:p-7 space-y-6">
         {/* Header Poster */}
@@ -166,24 +180,30 @@ export const DashboardRecapPoster: React.FC<DashboardRecapPosterProps> = ({
 
         {/* 6 Kartu Ringkasan (selalu 3 kolom, 2 baris) */}
         <div className="grid grid-cols-3 gap-2 sm:gap-3">
-          {summaryCards.map((card) => (
-            <div
-              key={card.label}
-              className="min-w-0 rounded-2xl bg-slate-50/90 dark:bg-slate-800/45 border border-slate-200/75 dark:border-slate-700/70 px-2.5 sm:px-4 py-2.5 sm:py-3.5 flex flex-col justify-between min-h-[84px] sm:min-h-[92px]"
-            >
-              <span className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-tight">
-                {card.label}
-              </span>
-              <div className="mt-1.5 min-w-0">
-                <div className="text-base sm:text-2xl font-extrabold tracking-tight tabular-nums leading-tight text-slate-900 dark:text-white truncate">
-                  {card.value}
+          {summaryCards.map((card, idx) => {
+            const colAlign =
+              idx % 3 === 0 ? 'left' : idx % 3 === 1 ? 'center' : 'right';
+            return (
+              <div
+                key={card.label}
+                className="min-w-0 rounded-2xl bg-slate-50/90 dark:bg-slate-800/45 border border-slate-200/75 dark:border-slate-700/70 px-2.5 sm:px-4 py-2.5 sm:py-3.5 flex flex-col justify-between min-h-[84px] sm:min-h-[92px]"
+              >
+                <MetricLabelTooltip
+                  label={card.label}
+                  definition={card.definition}
+                  align={colAlign}
+                />
+                <div className="mt-1.5 min-w-0">
+                  <div className="text-base sm:text-2xl font-extrabold tracking-tight tabular-nums leading-tight text-slate-900 dark:text-white truncate">
+                    {card.value}
+                  </div>
+                  <span className="text-[10px] sm:text-[11px] text-slate-400 dark:text-slate-500 block mt-0.5 leading-snug tabular-nums">
+                    {card.detail}
+                  </span>
                 </div>
-                <span className="text-[10px] sm:text-[11px] text-slate-400 dark:text-slate-500 block mt-0.5 leading-snug tabular-nums">
-                  {card.detail}
-                </span>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Grafik Masuk vs Selesai per bulan */}

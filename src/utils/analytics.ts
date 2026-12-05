@@ -17,9 +17,13 @@ import {
 import {
   DashboardPeriod,
   MONTH_NAMES_SHORT_ID,
+  WEEKDAY_NAMES_FULL_ID,
+  WEEKDAY_NAMES_SHORT_ID,
+  addDaysToIsoDate,
   doesIsoDateMatchDashboardPeriod,
   doesMonthKeyMatchPeriod,
   enumerateMonthKeys,
+  extractIsoDateKey,
   formatMonthKey,
   getDashboardDataBounds,
   getPeriodMonthBounds,
@@ -134,6 +138,15 @@ export function filterBooksByPeriod(
 ): BookJob[] {
   const period = normalizeToDashboardPeriod(periodInput);
   if (period.mode === 'all') return books;
+  if (period.mode === 'week') {
+    return books.filter((b) => {
+      const completionDate = resolveBookCompletionDate(b, options);
+      return (
+        doesIsoDateMatchDashboardPeriod(b.tglTerima, period) ||
+        doesIsoDateMatchDashboardPeriod(completionDate, period)
+      );
+    });
+  }
   return books.filter((b) => {
     const terimaMonth = getBookMasukMonthKey(b);
     const selesaiMonth = getBookSelesaiMonthKey(b, options);
@@ -215,6 +228,15 @@ export function computeDashboardMetrics(
   // Masih Aktif (status belum Selesai/Finish, diterima s.d. akhir periode terpilih)
   const masihAktif = isAll || !periodBounds
     ? allBooks.filter((b) => !isBookCompletedStatus(b.statusProgres, options?.statusSelesai)).length
+    : period.mode === 'week'
+    ? allBooks.filter((b) => {
+        const tIso = extractIsoDateKey(b.tglTerima);
+        return (
+          !isBookCompletedStatus(b.statusProgres, options?.statusSelesai) &&
+          !!tIso &&
+          tIso <= period.endDate
+        );
+      }).length
     : allBooks.filter((b) => {
         const tMonth = getBookMasukMonthKey(b);
         return (
@@ -232,7 +254,7 @@ export function computeDashboardMetrics(
   const siapDitagihNominal = shared.siapDitagihNominal;
   const selesaiCount = shared.bukuSelesaiCount;
 
-  // Hitung perbandingan dengan periode sebelumnya yang sama panjang (bulan vs bulan lalu, semester vs semester lalu, tahun vs tahun lalu)
+  // Hitung perbandingan dengan periode sebelumnya yang sama panjang (minggu/bulan/kuartal/semester/tahun lalu)
   let bukuMasukDelta: number | null = null;
   let masihAktifDelta: number | null = null;
   let ditagihDelta: number | null = null;
@@ -253,14 +275,24 @@ export function computeDashboardMetrics(
         sections: shared.sections,
       });
 
-      const prevActive = allBooks.filter((b) => {
-        const tMonth = getBookMasukMonthKey(b);
-        return (
-          !isBookCompletedStatus(b.statusProgres, options?.statusSelesai) &&
-          !!tMonth &&
-          tMonth <= prevBounds.endMonthKey
-        );
-      }).length;
+      const prevActive =
+        prevPeriod.mode === 'week'
+          ? allBooks.filter((b) => {
+              const tIso = extractIsoDateKey(b.tglTerima);
+              return (
+                !isBookCompletedStatus(b.statusProgres, options?.statusSelesai) &&
+                !!tIso &&
+                tIso <= prevPeriod.endDate
+              );
+            }).length
+          : allBooks.filter((b) => {
+              const tMonth = getBookMasukMonthKey(b);
+              return (
+                !isBookCompletedStatus(b.statusProgres, options?.statusSelesai) &&
+                !!tMonth &&
+                tMonth <= prevBounds.endMonthKey
+              );
+            }).length;
 
       bukuMasukDelta = calcDelta(bukuMasuk, prevShared.bukuMasukCount);
       masihAktifDelta = calcDelta(masihAktif, prevActive);
@@ -316,6 +348,47 @@ export function computePeriodActivitySeries(
 ): ActivitySeriesResult {
   const period = normalizeToDashboardPeriod(periodInput);
 
+  if (period.mode === 'week') {
+    const bucketMap = new Map<string, WeeklyDataPoint>();
+    const points: WeeklyDataPoint[] = [];
+    for (let i = 0; i < 7; i++) {
+      const iso = addDaysToIsoDate(period.startDate, i);
+      const parts = iso.split('-').map(Number);
+      const dayNum = parts[2] || 1;
+      const monthIdx = (parts[1] || 1) - 1;
+      const point: WeeklyDataPoint = {
+        label: `${WEEKDAY_NAMES_SHORT_ID[i]} ${dayNum}`,
+        tooltipLabel: `${WEEKDAY_NAMES_FULL_ID[i]}, ${dayNum} ${MONTH_NAMES_SHORT_ID[monthIdx] || ''}`,
+        masuk: 0,
+        selesai: 0,
+      };
+      bucketMap.set(iso, point);
+      points.push(point);
+    }
+
+    books.forEach((b) => {
+      const masukIso = extractIsoDateKey(b.tglTerima);
+      if (masukIso && doesIsoDateMatchDashboardPeriod(masukIso, period)) {
+        const bucket = bucketMap.get(masukIso);
+        if (bucket) bucket.masuk++;
+      }
+      if (isBookCompletedStatus(b.statusProgres, options?.statusSelesai)) {
+        const completionDate = resolveBookCompletionDate(b, options);
+        const selesaiIso = extractIsoDateKey(completionDate);
+        if (selesaiIso && doesIsoDateMatchDashboardPeriod(selesaiIso, period)) {
+          const bucket = bucketMap.get(selesaiIso);
+          if (bucket) bucket.selesai++;
+        }
+      }
+    });
+
+    return {
+      points,
+      subtitle: 'Buku Masuk vs Selesai Layout (per hari)',
+      footerBasis: 'Berdasarkan tgl naskah masuk & tgl selesai',
+    };
+  }
+
   if (period.mode === 'month') {
     const points: WeeklyDataPoint[] = [
       { label: '1-7', tooltipLabel: 'Tanggal 1–7', masuk: 0, selesai: 0 },
@@ -353,7 +426,11 @@ export function computePeriodActivitySeries(
     };
   }
 
-  if (period.mode === 'semester' || period.mode === 'year') {
+  if (
+    period.mode === 'quarter' ||
+    period.mode === 'semester' ||
+    period.mode === 'year'
+  ) {
     const bounds = getPeriodMonthBounds(period)!;
     const monthKeys = enumerateMonthKeys(bounds.startMonthKey, bounds.endMonthKey);
     const bucketMap = new Map<string, WeeklyDataPoint>();
@@ -1084,22 +1161,34 @@ export function computeMonthlyPagesTrendSeries(
   let displayEndMk = dataBounds.maxMonthKey;
   let subtitle = 'Progres bulanan halaman selesai vs rata-rata 3 bulan terakhir';
 
-  if (period.mode === 'month') {
-    const bounds = getPeriodMonthBounds(period)!;
-    displayEndMk = bounds.endMonthKey;
+  if (period.mode === 'week' || period.mode === 'month') {
+    displayEndMk =
+      period.mode === 'week'
+        ? period.endDate.substring(0, 7)
+        : getPeriodMonthBounds(period)!.endMonthKey;
     const sixMonthsAgo = offsetMonthKey(displayEndMk, -5);
-    const baselineStart = earliestFinishedMk && earliestFinishedMk < dataBounds.minMonthKey
-      ? earliestFinishedMk
-      : dataBounds.minMonthKey;
+    const baselineStart =
+      earliestFinishedMk && earliestFinishedMk < dataBounds.minMonthKey
+        ? earliestFinishedMk
+        : dataBounds.minMonthKey;
     displayStartMk = sixMonthsAgo > baselineStart ? sixMonthsAgo : baselineStart;
     if (displayStartMk > displayEndMk) displayStartMk = displayEndMk;
-    subtitle = '6 bulan terakhir hingga periode terpilih · basis halaman final & tgl selesai';
-  } else if (period.mode === 'semester' || period.mode === 'year') {
+    subtitle =
+      period.mode === 'week'
+        ? '6 bulan terakhir hingga minggu terpilih · basis halaman final & tgl selesai'
+        : '6 bulan terakhir hingga periode terpilih · basis halaman final & tgl selesai';
+  } else if (
+    period.mode === 'quarter' ||
+    period.mode === 'semester' ||
+    period.mode === 'year'
+  ) {
     const bounds = getPeriodMonthBounds(period)!;
     displayStartMk = bounds.startMonthKey;
     displayEndMk = bounds.endMonthKey;
     subtitle =
-      period.mode === 'semester'
+      period.mode === 'quarter'
+        ? `Progres per bulan Kuartal ${period.quarter} · ${period.year} vs rata-rata 3 bulan`
+        : period.mode === 'semester'
         ? `Progres per bulan Semester ${period.semester} · ${period.year} vs rata-rata 3 bulan`
         : `Progres per bulan Tahun ${period.year} vs rata-rata 3 bulan terakhir`;
   } else {
