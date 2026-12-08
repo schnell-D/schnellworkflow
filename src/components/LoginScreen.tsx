@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AuthUser } from '../types';
 import { Sun, Moon, ShieldCheck, BookOpen, AlertTriangle, RefreshCw } from 'lucide-react';
 import { signInWithGooglePopup } from '../services/firebase';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginScreenProps {
   onLogin: (user: AuthUser) => void;
@@ -57,6 +58,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, isDark, onTog
         </div>
 
         <div className="flex items-center gap-2">
+          <PWAInstallButton variant="header" />
           <button
             onClick={onToggleDark}
             title={isDark ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}

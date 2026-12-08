@@ -5,6 +5,7 @@ import { formatLogDateShort } from '../utils/formatters';
 import { APP_VERSION, APP_VERSION_HISTORY } from '../config/appVersion';
 import { BookStuckEvaluation } from '../utils/stuckHelpers';
 import { BellBookLogGroup } from '../utils/bellNotificationHelpers';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export interface RevisionAlertItem {
   book: BookJob;
@@ -206,6 +207,8 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Right Actions */}
         <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <PWAInstallButton variant="header" />
+
           <button
             onClick={onRefresh}
             disabled={isRefreshing}
@@ -513,6 +516,11 @@ export const Header: React.FC<HeaderProps> = ({
                       <User className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                       <span>Menu Akun & Preferensi</span>
                     </button>
+
+                    <PWAInstallButton
+                      variant="menu-item"
+                      onActionComplete={() => setIsUserMenuOpen(false)}
+                    />
 
                     <button
                       type="button"

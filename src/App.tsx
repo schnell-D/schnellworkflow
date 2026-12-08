@@ -45,6 +45,8 @@ import { DataImportModal, ImportMode } from './components/DataImportModal';
 import { LogImportModal } from './components/LogImportModal';
 import { WorkbookImportModal } from './components/WorkbookImportModal';
 import { AddBookModal } from './components/AddBookModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   getUserMonthlyTarget,
   setUserMonthlyTarget,
@@ -1978,7 +1980,7 @@ export default function App() {
           </div>
         )}
 
-      {/* 2. Konten Utama */}
+        {/* 2. Konten Utama */}
       <main
         className={`flex-1 w-full mx-auto py-5 sm:py-6 ${
           activeTab === 'dashboard'
@@ -1986,6 +1988,8 @@ export default function App() {
             : 'max-w-7xl px-3 sm:px-6'
         }`}
       >
+        <PWAInstallButton variant="banner" />
+
         {/* Banner Error Firestore yang jelas */}
         {error && (
           <div className="mb-5 p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200 flex items-start justify-between gap-3 shadow-xs animate-fade-in">
@@ -2449,6 +2453,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <OfflineIndicator />
     </>
   );
 }

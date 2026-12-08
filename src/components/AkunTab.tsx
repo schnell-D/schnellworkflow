@@ -78,6 +78,7 @@ import {
   normalizeBellNotificationSettings,
 } from '../utils/bellNotificationHelpers';
 import { BulkTariffPreviewModal } from './BulkTariffPreviewModal';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   FULL_TEMPLATE_COLUMNS,
   downloadTemplateXlsx,
@@ -446,6 +447,9 @@ export const AkunTab: React.FC<AkunTabProps> = ({
               )}
             </button>
           </div>
+
+          {/* Pasang App ke Layar Utama Android / HP */}
+          <PWAInstallButton variant="card" />
 
           {/* Target Produksi Bulanan */}
           <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
