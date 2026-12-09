@@ -1,6 +1,6 @@
 import { BookJob, InvoiceRecord, RevisionSettings, StatusProgresType, PaketType } from '../types';
 import { PAKET_LIST, StatusGroupKey, resolveStatusGroup } from '../config/masterData';
-import { computeDaysInStatus, normalizeIsoDate } from './bookHelpers';
+import { computeDaysInStatus, getTodayIsoDate, normalizeIsoDate } from './bookHelpers';
 import {
   CompletionDateResolveOptions,
   buildInvoiceHistorySections,
@@ -1263,3 +1263,608 @@ export function computeMonthlyPagesTrendSeries(
     deltaPercentVsAvg,
   };
 }
+
+export interface MonthlyBooksTrendPoint {
+  monthKey: string;
+  label: string;
+  tooltipLabel: string;
+  bukuSelesai: number;
+  rataRata3Bulan: number;
+  halamanSelesai: number;
+}
+
+export interface MonthlyBooksTrendResult {
+  points: MonthlyBooksTrendPoint[];
+  subtitle: string;
+  latestPoint: MonthlyBooksTrendPoint | null;
+  totalSelesai: number;
+  avgPerMonth: number;
+  peakPoint: MonthlyBooksTrendPoint | null;
+}
+
+/**
+ * Menghitung tren bulanan jumlah buku yang diselesaikan (`bukuSelesai`) beserta
+ * rata-rata bergerak 3 bulan terakhir (`rataRata3Bulan`), konsisten dengan
+ * `isBookCompletedStatus` & `resolveBookCompletionDate`.
+ */
+export function computeMonthlyBooksTrendSeries(
+  allBooks: BookJob[],
+  periodInput: DashboardPeriod | string,
+  options?: SharedAnalyticsOptions
+): MonthlyBooksTrendResult {
+  const period = normalizeToDashboardPeriod(periodInput);
+  const completionOptions: CompletionDateResolveOptions = {
+    activity: options?.activity,
+    logs: options?.logs,
+    statusSelesai: options?.statusSelesai,
+  };
+  const dataBounds = getDashboardDataBounds(allBooks, {
+    invoices: options?.invoices,
+    completionOptions,
+  });
+
+  const finishedBooksByMonth = new Map<string, number>();
+  const pagesByMonth = new Map<string, number>();
+  let earliestFinishedMk = '';
+
+  for (const book of allBooks) {
+    if (!isBookCompletedStatus(book.statusProgres, options?.statusSelesai)) continue;
+    const completionDate = resolveBookCompletionDate(book, completionOptions);
+    const mk = getIsoMonthKey(completionDate);
+    if (!mk) continue;
+
+    finishedBooksByMonth.set(mk, (finishedBooksByMonth.get(mk) || 0) + 1);
+    if (
+      typeof book.halamanFinal === 'number' &&
+      Number.isFinite(book.halamanFinal) &&
+      book.halamanFinal > 0
+    ) {
+      pagesByMonth.set(mk, (pagesByMonth.get(mk) || 0) + Math.round(book.halamanFinal));
+    }
+
+    if (!earliestFinishedMk || mk < earliestFinishedMk) {
+      earliestFinishedMk = mk;
+    }
+  }
+
+  let displayStartMk = dataBounds.minMonthKey;
+  let displayEndMk = dataBounds.maxMonthKey;
+  let subtitle = 'Jumlah buku selesai setiap bulan vs rata-rata 3 bulan terakhir';
+
+  if (period.mode === 'week' || period.mode === 'month') {
+    displayEndMk =
+      period.mode === 'week'
+        ? period.endDate.substring(0, 7)
+        : getPeriodMonthBounds(period)!.endMonthKey;
+    const sixMonthsAgo = offsetMonthKey(displayEndMk, -5);
+    const baselineStart =
+      earliestFinishedMk && earliestFinishedMk < dataBounds.minMonthKey
+        ? earliestFinishedMk
+        : dataBounds.minMonthKey;
+    displayStartMk = sixMonthsAgo > baselineStart ? sixMonthsAgo : baselineStart;
+    if (displayStartMk > displayEndMk) displayStartMk = displayEndMk;
+    subtitle =
+      period.mode === 'week'
+        ? '6 bulan terakhir hingga minggu terpilih · jumlah buku selesai per bulan'
+        : '6 bulan terakhir hingga periode terpilih · jumlah buku selesai per bulan';
+  } else if (
+    period.mode === 'quarter' ||
+    period.mode === 'semester' ||
+    period.mode === 'year'
+  ) {
+    const bounds = getPeriodMonthBounds(period)!;
+    displayStartMk = bounds.startMonthKey;
+    displayEndMk = bounds.endMonthKey;
+    subtitle =
+      period.mode === 'quarter'
+        ? `Buku selesai per bulan Kuartal ${period.quarter} · ${period.year}`
+        : period.mode === 'semester'
+        ? `Buku selesai per bulan Semester ${period.semester} · ${period.year}`
+        : `Buku selesai per bulan Tahun ${period.year}`;
+  } else {
+    subtitle = 'Seluruh periode · jumlah buku selesai per bulan';
+  }
+
+  const historyStartMk =
+    earliestFinishedMk && earliestFinishedMk < displayStartMk
+      ? earliestFinishedMk
+      : displayStartMk;
+  const historyEndMk = displayEndMk >= historyStartMk ? displayEndMk : historyStartMk;
+  const allMonthKeys = enumerateMonthKeys(historyStartMk, historyEndMk);
+
+  const avg3Map = new Map<string, number>();
+  for (let i = 0; i < allMonthKeys.length; i++) {
+    const winStart = Math.max(0, i - 2);
+    let sum = 0;
+    let count = 0;
+    for (let j = winStart; j <= i; j++) {
+      sum += finishedBooksByMonth.get(allMonthKeys[j]) || 0;
+      count++;
+    }
+    avg3Map.set(allMonthKeys[i], count > 0 ? Math.round((sum / count) * 10) / 10 : 0);
+  }
+
+  const displayKeys = enumerateMonthKeys(displayStartMk, displayEndMk);
+  const showShortYear =
+    displayKeys.length > 12 ||
+    (displayKeys.length > 0 &&
+      displayKeys[0].slice(0, 4) !== displayKeys[displayKeys.length - 1].slice(0, 4));
+
+  const points: MonthlyBooksTrendPoint[] = displayKeys.map((mk) => {
+    const parsed = parseMonthKey(mk)!;
+    const shortName = MONTH_NAMES_SHORT_ID[parsed.month - 1];
+    const fullName = MONTH_NAMES_FULL[parsed.month - 1];
+    const shortYear = String(parsed.year).slice(-2);
+
+    return {
+      monthKey: mk,
+      label: showShortYear ? `${shortName} '${shortYear}` : shortName,
+      tooltipLabel: `${fullName} ${parsed.year}`,
+      bukuSelesai: finishedBooksByMonth.get(mk) || 0,
+      rataRata3Bulan: avg3Map.get(mk) || 0,
+      halamanSelesai: pagesByMonth.get(mk) || 0,
+    };
+  });
+
+  const activePoints = points.filter((p) => p.monthKey <= dataBounds.maxMonthKey);
+  const latestPoint =
+    activePoints.length > 0
+      ? activePoints[activePoints.length - 1]
+      : points.length > 0
+      ? points[points.length - 1]
+      : null;
+
+  const totalSelesai = points.reduce((sum, p) => sum + p.bukuSelesai, 0);
+  const divisorMonths = activePoints.length > 0 ? activePoints.length : points.length;
+  const avgPerMonth =
+    divisorMonths > 0 ? Math.round((totalSelesai / divisorMonths) * 10) / 10 : 0;
+
+  let peakPoint: MonthlyBooksTrendPoint | null = null;
+  for (const p of points) {
+    if (p.bukuSelesai > 0 && (!peakPoint || p.bukuSelesai > peakPoint.bukuSelesai)) {
+      peakPoint = p;
+    }
+  }
+
+  return {
+    points,
+    subtitle,
+    latestPoint,
+    totalSelesai,
+    avgPerMonth,
+    peakPoint,
+  };
+}
+
+export interface MonthlyRevenueTrendPoint {
+  monthKey: string;
+  label: string;
+  tooltipLabel: string;
+  pendapatan: number;
+  rataRata3Bulan: number;
+  invoiceCount: number;
+}
+
+export interface MonthlyRevenueTrendResult {
+  points: MonthlyRevenueTrendPoint[];
+  subtitle: string;
+  latestPoint: MonthlyRevenueTrendPoint | null;
+  totalPendapatan: number;
+  avgPerMonth: number;
+  peakPoint: MonthlyRevenueTrendPoint | null;
+}
+
+/**
+ * Menghitung tren pendapatan bulanan (berdasarkan invoice Lunas & tanggal dibayar)
+ * beserta rata-rata bergerak 3 bulan terakhir (`rataRata3Bulan`).
+ */
+export function computeMonthlyRevenueTrendSeries(
+  allBooks: BookJob[],
+  periodInput: DashboardPeriod | string,
+  options?: SharedAnalyticsOptions
+): MonthlyRevenueTrendResult {
+  const period = normalizeToDashboardPeriod(periodInput);
+  const completionOptions: CompletionDateResolveOptions = {
+    activity: options?.activity,
+    logs: options?.logs,
+    statusSelesai: options?.statusSelesai,
+  };
+  const dataBounds = getDashboardDataBounds(allBooks, {
+    invoices: options?.invoices,
+    completionOptions,
+  });
+
+  const sections = buildInvoiceHistorySections(allBooks, {
+    activity: options?.activity,
+    logs: options?.logs,
+    statusSelesai: options?.statusSelesai,
+    invoices: options?.invoices,
+    legacyInvoiceTglKirim: options?.legacyInvoiceTglKirim,
+  });
+
+  const revenueByMonth = new Map<string, number>();
+  const invoiceCountByMonth = new Map<string, number>();
+  let earliestRevenueMk = '';
+
+  for (const group of sections.lunas) {
+    const mk = getInvoiceDibayarMonthKey(group);
+    if (!mk) continue;
+
+    revenueByMonth.set(mk, (revenueByMonth.get(mk) || 0) + (group.totalTagihan || 0));
+    invoiceCountByMonth.set(mk, (invoiceCountByMonth.get(mk) || 0) + 1);
+
+    if (!earliestRevenueMk || mk < earliestRevenueMk) {
+      earliestRevenueMk = mk;
+    }
+  }
+
+  let displayStartMk =
+    earliestRevenueMk && earliestRevenueMk < dataBounds.minMonthKey
+      ? earliestRevenueMk
+      : dataBounds.minMonthKey;
+  let displayEndMk = dataBounds.maxMonthKey;
+  let subtitle = 'Pendapatan lunas per bulan vs rata-rata 3 bulan terakhir';
+
+  if (period.mode === 'week' || period.mode === 'month') {
+    displayEndMk =
+      period.mode === 'week'
+        ? period.endDate.substring(0, 7)
+        : getPeriodMonthBounds(period)!.endMonthKey;
+    const sixMonthsAgo = offsetMonthKey(displayEndMk, -5);
+    const baselineStart =
+      earliestRevenueMk && earliestRevenueMk < dataBounds.minMonthKey
+        ? earliestRevenueMk
+        : dataBounds.minMonthKey;
+    displayStartMk = sixMonthsAgo > baselineStart ? sixMonthsAgo : baselineStart;
+    if (displayStartMk > displayEndMk) displayStartMk = displayEndMk;
+    subtitle =
+      period.mode === 'week'
+        ? '6 bulan terakhir hingga minggu terpilih · basis invoice lunas'
+        : '6 bulan terakhir hingga periode terpilih · basis invoice lunas';
+  } else if (
+    period.mode === 'quarter' ||
+    period.mode === 'semester' ||
+    period.mode === 'year'
+  ) {
+    const bounds = getPeriodMonthBounds(period)!;
+    displayStartMk = bounds.startMonthKey;
+    displayEndMk = bounds.endMonthKey;
+    subtitle =
+      period.mode === 'quarter'
+        ? `Pendapatan lunas per bulan Kuartal ${period.quarter} · ${period.year}`
+        : period.mode === 'semester'
+        ? `Pendapatan lunas per bulan Semester ${period.semester} · ${period.year}`
+        : `Pendapatan lunas per bulan Tahun ${period.year}`;
+  } else {
+    subtitle = 'Seluruh periode · tren pendapatan lunas per bulan';
+  }
+
+  const historyStartMk =
+    earliestRevenueMk && earliestRevenueMk < displayStartMk
+      ? earliestRevenueMk
+      : displayStartMk;
+  const historyEndMk = displayEndMk >= historyStartMk ? displayEndMk : historyStartMk;
+  const allMonthKeys = enumerateMonthKeys(historyStartMk, historyEndMk);
+
+  const avg3Map = new Map<string, number>();
+  for (let i = 0; i < allMonthKeys.length; i++) {
+    const winStart = Math.max(0, i - 2);
+    let sum = 0;
+    let count = 0;
+    for (let j = winStart; j <= i; j++) {
+      sum += revenueByMonth.get(allMonthKeys[j]) || 0;
+      count++;
+    }
+    avg3Map.set(allMonthKeys[i], count > 0 ? Math.round(sum / count) : 0);
+  }
+
+  const displayKeys = enumerateMonthKeys(displayStartMk, displayEndMk);
+  const showShortYear =
+    displayKeys.length > 12 ||
+    (displayKeys.length > 0 &&
+      displayKeys[0].slice(0, 4) !== displayKeys[displayKeys.length - 1].slice(0, 4));
+
+  const points: MonthlyRevenueTrendPoint[] = displayKeys.map((mk) => {
+    const parsed = parseMonthKey(mk)!;
+    const shortName = MONTH_NAMES_SHORT_ID[parsed.month - 1];
+    const fullName = MONTH_NAMES_FULL[parsed.month - 1];
+    const shortYear = String(parsed.year).slice(-2);
+
+    return {
+      monthKey: mk,
+      label: showShortYear ? `${shortName} '${shortYear}` : shortName,
+      tooltipLabel: `${fullName} ${parsed.year}`,
+      pendapatan: revenueByMonth.get(mk) || 0,
+      rataRata3Bulan: avg3Map.get(mk) || 0,
+      invoiceCount: invoiceCountByMonth.get(mk) || 0,
+    };
+  });
+
+  const activePoints = points.filter((p) => p.monthKey <= dataBounds.maxMonthKey);
+  const latestPoint =
+    activePoints.length > 0
+      ? activePoints[activePoints.length - 1]
+      : points.length > 0
+      ? points[points.length - 1]
+      : null;
+
+  const totalPendapatan = points.reduce((sum, p) => sum + p.pendapatan, 0);
+  const divisorMonths = activePoints.length > 0 ? activePoints.length : points.length;
+  const avgPerMonth = divisorMonths > 0 ? Math.round(totalPendapatan / divisorMonths) : 0;
+
+  let peakPoint: MonthlyRevenueTrendPoint | null = null;
+  for (const p of points) {
+    if (p.pendapatan > 0 && (!peakPoint || p.pendapatan > peakPoint.pendapatan)) {
+      peakPoint = p;
+    }
+  }
+
+  return {
+    points,
+    subtitle,
+    latestPoint,
+    totalPendapatan,
+    avgPerMonth,
+    peakPoint,
+  };
+}
+
+export function hasBookPublishedIsbn(book: Pick<BookJob, 'statusIsbn' | 'isbn'>): boolean {
+  const cleanIsbn = String(book.isbn || '').trim();
+  const hasValidIsbnText =
+    cleanIsbn.length >= 4 &&
+    cleanIsbn !== '-' &&
+    cleanIsbn.toLowerCase() !== 'belum' &&
+    cleanIsbn.toLowerCase() !== 'belum ada';
+  return book.statusIsbn === 'ISBN Terbit' || (!book.statusIsbn && hasValidIsbnText);
+}
+
+export interface CurrentMonthSummaryCardsData {
+  currentMonthKey: string;
+  currentMonthLabel: string;
+  pendapatanBulanIni: number;
+  pendapatanInvoiceCount: number;
+  pendapatanDelta: number | null;
+  selesaiBulanIni: number;
+  selesaiDelta: number | null;
+  avgCompletionDays: number | null;
+  avgCompletionScope: 'month' | 'all' | 'none';
+  avgCompletionSampleCount: number;
+}
+
+/**
+ * Menghitung 3 kartu ringkasan atas Dashboard untuk bulan berjalan:
+ * 1. Total pendapatan bulan berjalan (invoice Lunas berdasarkan tglDibayar)
+ * 2. Jumlah buku selesai bulan ini (berdasarkan resolveBookCompletionDate)
+ * 3. Rata-rata durasi penyelesaian buku (tglTerima -> tgl selesai);
+ *    memakai sampel bulan ini bila tersedia, atau keseluruhan buku selesai bila bulan ini belum ada.
+ */
+export function computeCurrentMonthSummaryCards(
+  allBooks: BookJob[],
+  options?: SharedAnalyticsOptions
+): CurrentMonthSummaryCardsData {
+  const completionOptions: CompletionDateResolveOptions = {
+    activity: options?.activity,
+    logs: options?.logs,
+    statusSelesai: options?.statusSelesai,
+  };
+  const dataBounds = getDashboardDataBounds(allBooks, {
+    invoices: options?.invoices,
+    completionOptions,
+  });
+  const currentMonthKey = dataBounds.currentMonthKey;
+  const parsedCurrent = parseMonthKey(currentMonthKey);
+  const currentMonthLabel = parsedCurrent
+    ? `${MONTH_NAMES_FULL[parsedCurrent.month - 1]} ${parsedCurrent.year}`
+    : currentMonthKey;
+
+  const currentShared = computeSharedMonthlyMetrics({
+    books: allBooks,
+    invoices: options?.invoices,
+    legacyInvoiceTglKirim: options?.legacyInvoiceTglKirim,
+    selectedMonth: currentMonthKey,
+    completionOptions,
+  });
+
+  const prevMonthKey = offsetMonthKey(currentMonthKey, -1);
+  const prevShared = computeSharedMonthlyMetrics({
+    books: allBooks,
+    invoices: options?.invoices,
+    legacyInvoiceTglKirim: options?.legacyInvoiceTglKirim,
+    selectedMonth: prevMonthKey,
+    completionOptions,
+    sections: currentShared.sections,
+  });
+
+  const pendapatanBulanIni = currentShared.dibayarNominal;
+  const pendapatanInvoiceCount = currentShared.dibayarInvoiceCount;
+  const pendapatanDelta = calcDelta(pendapatanBulanIni, prevShared.dibayarNominal);
+
+  const selesaiBulanIni = currentShared.bukuSelesaiCount;
+  const selesaiDelta = calcDelta(selesaiBulanIni, prevShared.bukuSelesaiCount);
+
+  const computeAverageDuration = (targetBooks: readonly BookJob[]) => {
+    let totalDays = 0;
+    let validCount = 0;
+    for (const book of targetBooks) {
+      const startIso = normalizeIsoDate(book.tglTerima).value;
+      const endIso = resolveBookCompletionDate(book, completionOptions);
+      if (startIso && endIso) {
+        const diffDays = computeUtcDaysBetweenIso(startIso, endIso);
+        if (diffDays !== null) {
+          totalDays += diffDays;
+          validCount++;
+        }
+      }
+    }
+    return {
+      avgDays: validCount > 0 ? Math.round((totalDays / validCount) * 10) / 10 : null,
+      validCount,
+    };
+  };
+
+  const monthDuration = computeAverageDuration(currentShared.bukuSelesaiBooks);
+  let avgCompletionDays: number | null = monthDuration.avgDays;
+  let avgCompletionScope: CurrentMonthSummaryCardsData['avgCompletionScope'] =
+    monthDuration.validCount > 0 ? 'month' : 'none';
+  let avgCompletionSampleCount = monthDuration.validCount;
+
+  if (avgCompletionScope === 'none') {
+    const allFinishedBooks = allBooks.filter((b) =>
+      isBookCompletedStatus(b.statusProgres, options?.statusSelesai)
+    );
+    const allDuration = computeAverageDuration(allFinishedBooks);
+    if (allDuration.validCount > 0) {
+      avgCompletionDays = allDuration.avgDays;
+      avgCompletionScope = 'all';
+      avgCompletionSampleCount = allDuration.validCount;
+    }
+  }
+
+  return {
+    currentMonthKey,
+    currentMonthLabel,
+    pendapatanBulanIni,
+    pendapatanInvoiceCount,
+    pendapatanDelta,
+    selesaiBulanIni,
+    selesaiDelta,
+    avgCompletionDays,
+    avgCompletionScope,
+    avgCompletionSampleCount,
+  };
+}
+
+export interface PriorityDeadlineBookItem {
+  book: BookJob;
+  hasPublishedIsbn: boolean;
+  isbnNumber: string | null;
+  estimatedDeadlineIso: string | null;
+  daysRemaining: number | null;
+  elapsedDays: number | null;
+}
+
+export interface PriorityDeadlinesResult {
+  items: PriorityDeadlineBookItem[];
+  totalEligibleCount: number;
+  isbnReadyCount: number;
+  estimatedAvgDays: number;
+  isAvgFromData: boolean;
+  avgSampleCount: number;
+}
+
+function computeSignedUtcDaysDiff(fromIso: string, toIso: string): number | null {
+  const fParts = fromIso.split('-').map(Number);
+  const tParts = toIso.split('-').map(Number);
+  if (fParts.length !== 3 || tParts.length !== 3) return null;
+  const fromUtc = Date.UTC(fParts[0], fParts[1] - 1, fParts[2]);
+  const toUtc = Date.UTC(tParts[0], tParts[1] - 1, tParts[2]);
+  if (!Number.isFinite(fromUtc) || !Number.isFinite(toUtc)) return null;
+  return Math.round((toUtc - fromUtc) / 86400000);
+}
+
+/**
+ * Mengambil maksimal `limit` (bawaan 3) buku aktif (belum masuk progres Selesai)
+ * untuk diprioritaskan berdasarkan:
+ * 1. Buku yang sudah memiliki ISBN Terbit namun belum selesai
+ * 2. Estimasi tenggat waktu terdekat (tglTerima + rata-rata durasi penyelesaian buku)
+ */
+export function computePriorityDeadlineBooks(
+  allBooks: BookJob[],
+  limit = 3,
+  options?: SharedAnalyticsOptions
+): PriorityDeadlinesResult {
+  const completionOptions: CompletionDateResolveOptions = {
+    activity: options?.activity,
+    logs: options?.logs,
+    statusSelesai: options?.statusSelesai,
+  };
+
+  // Hitung rata-rata durasi penyelesaian dari seluruh buku selesai yang valid
+  let totalDurationDays = 0;
+  let avgSampleCount = 0;
+  for (const book of allBooks) {
+    if (!isBookCompletedStatus(book.statusProgres, options?.statusSelesai)) continue;
+    const startIso = normalizeIsoDate(book.tglTerima).value;
+    const endIso = resolveBookCompletionDate(book, completionOptions);
+    if (startIso && endIso) {
+      const diff = computeUtcDaysBetweenIso(startIso, endIso);
+      if (diff !== null) {
+        totalDurationDays += diff;
+        avgSampleCount++;
+      }
+    }
+  }
+
+  const isAvgFromData = avgSampleCount > 0;
+  const estimatedAvgDays = isAvgFromData
+    ? Math.max(1, Math.round(totalDurationDays / avgSampleCount))
+    : 14;
+
+  const todayIso = getTodayIsoDate();
+  const candidates: PriorityDeadlineBookItem[] = [];
+  let isbnReadyCount = 0;
+
+  for (const book of allBooks) {
+    if (isBookCompletedStatus(book.statusProgres, options?.statusSelesai)) continue;
+
+    const cleanIsbn = String(book.isbn || '').trim();
+    const hasValidIsbnText =
+      cleanIsbn.length >= 4 &&
+      cleanIsbn !== '-' &&
+      cleanIsbn.toLowerCase() !== 'belum' &&
+      cleanIsbn.toLowerCase() !== 'belum ada';
+    const hasPublishedIsbn = hasBookPublishedIsbn(book);
+
+    if (hasPublishedIsbn) {
+      isbnReadyCount++;
+    }
+
+    const startIso = normalizeIsoDate(book.tglTerima).value;
+    const estimatedDeadlineIso = startIso
+      ? addDaysToIsoDate(startIso, estimatedAvgDays)
+      : null;
+    const daysRemaining = estimatedDeadlineIso
+      ? computeSignedUtcDaysDiff(todayIso, estimatedDeadlineIso)
+      : null;
+    const elapsedDays = startIso ? computeSignedUtcDaysDiff(startIso, todayIso) : null;
+
+    if (!hasPublishedIsbn && estimatedDeadlineIso === null) {
+      continue;
+    }
+
+    candidates.push({
+      book,
+      hasPublishedIsbn,
+      isbnNumber: hasValidIsbnText ? cleanIsbn : null,
+      estimatedDeadlineIso,
+      daysRemaining,
+      elapsedDays,
+    });
+  }
+
+  // Urutkan prioritas:
+  // 1. Buku dengan ISBN Terbit (belum selesai) diutamakan, diurutkan dari tenggat terdekat
+  // 2. Buku dengan estimasi tenggat terdekat / paling mendesak (daysRemaining terkecil)
+  candidates.sort((a, b) => {
+    if (a.hasPublishedIsbn !== b.hasPublishedIsbn) {
+      return a.hasPublishedIsbn ? -1 : 1;
+    }
+    const aDays = a.daysRemaining ?? Number.POSITIVE_INFINITY;
+    const bDays = b.daysRemaining ?? Number.POSITIVE_INFINITY;
+    if (aDays !== bDays) return aDays - bDays;
+    return (a.book.no || 0) - (b.book.no || 0);
+  });
+
+  return {
+    items: candidates.slice(0, Math.max(1, limit)),
+    totalEligibleCount: candidates.length,
+    isbnReadyCount,
+    estimatedAvgDays,
+    isAvgFromData,
+    avgSampleCount,
+  };
+}
+
+
+

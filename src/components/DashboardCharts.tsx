@@ -1,10 +1,15 @@
 import React, { useId, useState } from 'react';
-import { BarChart3, TrendingUp } from 'lucide-react';
+import { BarChart3, BookCheck, TrendingUp, Wallet } from 'lucide-react';
 import {
   Area,
+  AreaChart,
   CartesianGrid,
+  Cell,
   ComposedChart,
   Line,
+  Pie,
+  PieChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -15,7 +20,12 @@ import {
   StatusDistribution,
   MonthlyPagesTrendPoint,
   MonthlyPagesTrendResult,
+  MonthlyBooksTrendPoint,
+  MonthlyBooksTrendResult,
+  MonthlyRevenueTrendPoint,
+  MonthlyRevenueTrendResult,
 } from '../utils/analytics';
+import { formatRupiah, formatRupiahShort } from '../utils/formatters';
 
 /**
  * 1. Gauge Setengah Lingkaran "Target Periode"
@@ -315,36 +325,65 @@ export const WeeklyBarChart: React.FC<WeeklyBarChartProps> = ({
 };
 
 /**
- * 3. Donut Chart Komposisi Status Progres dengan Legenda Daftar Vertikal
+ * 3. Donut Chart Recharts Komposisi Status Progres dengan Legenda Daftar Vertikal
  */
 interface StatusDonutChartProps {
   distribution: StatusDistribution[];
   totalBooks: number;
   basisDescription: string;
+  title?: string;
+  emptyMessage?: string;
   onSelectStatus?: (status: string) => void;
 }
+
+interface StatusDonutTooltipPayloadItem {
+  payload?: StatusDistribution;
+}
+
+const StatusDonutTooltip: React.FC<{
+  active?: boolean;
+  payload?: StatusDonutTooltipPayloadItem[];
+}> = ({ active, payload }) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const item = payload[0]?.payload;
+  if (!item) return null;
+
+  return (
+    <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg px-3 py-2 text-xs space-y-0.5 min-w-[150px]">
+      <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
+        <span
+          className="w-2.5 h-2.5 rounded-full shrink-0"
+          style={{ backgroundColor: item.color }}
+        />
+        <span className="truncate max-w-[160px]">{item.status}</span>
+      </div>
+      <div className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums font-semibold">
+        {item.count} buku ({item.percentage}%)
+      </div>
+    </div>
+  );
+};
 
 export const StatusDonutChart: React.FC<StatusDonutChartProps> = ({
   distribution,
   totalBooks,
   basisDescription,
+  title = 'Distribusi Status Buku Aktif',
+  emptyMessage = 'Tidak ada buku aktif yang tersisa saat ini.',
   onSelectStatus,
 }) => {
   const [activeStatus, setActiveStatus] = useState<string | null>(null);
 
   const nonZeroDistribution = distribution.filter((item) => item.count > 0);
-  const size = 164;
-  const strokeWidth = 24;
-  const radius = (size - strokeWidth) / 2;
-  const circumference = 2 * Math.PI * radius;
-
-  let accumulatedOffset = 0;
+  const hoveredItem = activeStatus
+    ? nonZeroDistribution.find((d) => d.status === activeStatus) || null
+    : null;
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col justify-between">
       <div className="mb-3">
         <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-          Komposisi Status Progres
+          {title}
         </h3>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
           {totalBooks} buku · {basisDescription} · Ketuk status untuk memfilter daftar buku
@@ -353,57 +392,62 @@ export const StatusDonutChart: React.FC<StatusDonutChartProps> = ({
 
       {nonZeroDistribution.length === 0 ? (
         <div className="py-8 text-center text-xs text-slate-400 dark:text-slate-500 rounded-xl bg-slate-50/70 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-800">
-          Tidak ada distribusi status pada periode ini.
+          {emptyMessage}
         </div>
       ) : (
         <div className="flex flex-col md:flex-row md:items-center gap-5 md:gap-8 my-1">
-          {/* SVG Donut berukuran sedang */}
-          <div className="relative shrink-0 flex items-center justify-center self-center">
-            <svg width={size} height={size} className="transform -rotate-90">
-              <circle
-                cx={size / 2}
-                cy={size / 2}
-                r={radius}
-                fill="none"
-                stroke="currentColor"
-                className="text-slate-100 dark:text-slate-800"
-                strokeWidth={strokeWidth}
-              />
+          {/* Recharts Donut Chart */}
+          <div className="relative w-48 h-48 sm:w-52 sm:h-52 shrink-0 flex items-center justify-center self-center">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={nonZeroDistribution}
+                  dataKey="count"
+                  nameKey="status"
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={56}
+                  outerRadius={82}
+                  paddingAngle={2}
+                  stroke="none"
+                  isAnimationActive={false}
+                  onMouseEnter={(_, idx) => {
+                    const item = nonZeroDistribution[idx];
+                    if (item) setActiveStatus(item.status);
+                  }}
+                  onMouseLeave={() => setActiveStatus(null)}
+                  onClick={(_, idx) => {
+                    const item = nonZeroDistribution[idx];
+                    if (item) {
+                      onSelectStatus?.(item.status);
+                    }
+                  }}
+                >
+                  {nonZeroDistribution.map((item) => {
+                    const isActive = activeStatus === item.status;
+                    return (
+                      <Cell
+                        key={item.status}
+                        fill={item.color}
+                        fillOpacity={activeStatus && !isActive ? 0.4 : 1}
+                        className="cursor-pointer outline-none"
+                      />
+                    );
+                  })}
+                </Pie>
+                <Tooltip
+                  content={<StatusDonutTooltip />}
+                  wrapperStyle={{ zIndex: 30, pointerEvents: 'none' }}
+                />
+              </PieChart>
+            </ResponsiveContainer>
 
-              {nonZeroDistribution.map((item) => {
-                const strokeDasharray = (item.percentage / 100) * circumference;
-                const currentOffset = accumulatedOffset;
-                accumulatedOffset += strokeDasharray;
-                const isSelected = activeStatus === item.status;
-
-                return (
-                  <circle
-                    key={item.status}
-                    cx={size / 2}
-                    cy={size / 2}
-                    r={radius}
-                    fill="none"
-                    stroke={item.color}
-                    strokeWidth={isSelected ? strokeWidth + 4 : strokeWidth}
-                    strokeDasharray={`${strokeDasharray} ${circumference}`}
-                    strokeDashoffset={-currentOffset}
-                    className="transition-[stroke-width] duration-150 motion-reduce:transition-none cursor-pointer"
-                    onMouseEnter={() => setActiveStatus(item.status)}
-                    onMouseLeave={() => setActiveStatus(null)}
-                    onClick={() => onSelectStatus?.(item.status)}
-                  />
-                );
-              })}
-            </svg>
-
-            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-4">
+            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-6">
               <span className="text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
-                {activeStatus
-                  ? nonZeroDistribution.find((d) => d.status === activeStatus)?.count || totalBooks
-                  : totalBooks}
+                {hoveredItem ? hoveredItem.count : totalBooks}
               </span>
-              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 -mt-0.5 truncate max-w-[90px]">
-                {activeStatus || 'Total Buku'}
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 -mt-0.5 line-clamp-2 max-w-[92px] leading-tight">
+                {hoveredItem ? hoveredItem.status : 'Buku Aktif'}
               </span>
             </div>
           </div>
@@ -679,6 +723,486 @@ export const ProductionTrendChart: React.FC<ProductionTrendChartProps> = ({
                 )}
               </div>
             )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+};
+
+/**
+ * 5. Grafik Tren Jumlah Buku Selesai Bulanan vs Rata-rata 3 Bulan Terakhir (Recharts)
+ */
+interface CompletedBooksTrendChartProps {
+  trend: MonthlyBooksTrendResult;
+  monthlyTarget?: number;
+}
+
+interface CompletedBooksTooltipPayloadItem {
+  payload?: MonthlyBooksTrendPoint;
+}
+
+const CompletedBooksTrendTooltip: React.FC<{
+  active?: boolean;
+  payload?: CompletedBooksTooltipPayloadItem[];
+  monthlyTarget?: number;
+}> = ({ active, payload, monthlyTarget = 0 }) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const point = payload[0]?.payload;
+  if (!point) return null;
+
+  const targetDiff =
+    monthlyTarget > 0 ? point.bukuSelesai - monthlyTarget : null;
+
+  return (
+    <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg px-3 py-2.5 text-xs space-y-1.5 min-w-[190px]">
+      <div className="font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-1">
+        {point.tooltipLabel}
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+          <span className="w-2 h-2 rounded-full bg-[#1A9E7A]" />
+          <span>Buku selesai</span>
+        </span>
+        <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+          {point.bukuSelesai} buku
+        </span>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+          <span className="w-2.5 h-0.5 bg-[#2F6BDE]" />
+          <span>Rata-rata 3 bln</span>
+        </span>
+        <span className="font-bold text-[#2F6BDE] dark:text-blue-400 tabular-nums">
+          {point.rataRata3Bulan.toLocaleString('id-ID', {
+            maximumFractionDigits: 1,
+          })}{' '}
+          buku
+        </span>
+      </div>
+      {(monthlyTarget > 0 || point.halamanSelesai > 0) && (
+        <div className="pt-1 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+          <span>
+            {point.halamanSelesai > 0
+              ? `${point.halamanSelesai.toLocaleString('id-ID')} hlm`
+              : `Target: ${monthlyTarget} buku`}
+          </span>
+          {targetDiff !== null && (
+            <span
+              className={`font-bold ${
+                targetDiff >= 0
+                  ? 'text-[#1A9E7A] dark:text-emerald-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {targetDiff >= 0
+                ? `+${targetDiff} vs target`
+                : `${targetDiff} vs target`}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const CompletedBooksTrendChart: React.FC<CompletedBooksTrendChartProps> = ({
+  trend,
+  monthlyTarget = 0,
+}) => {
+  const gradientId = useId().replace(/:/g, '');
+  const hasAnyBooks = trend.points.some(
+    (p) => p.bukuSelesai > 0 || p.rataRata3Bulan > 0
+  );
+  const safeTarget =
+    typeof monthlyTarget === 'number' && Number.isFinite(monthlyTarget) && monthlyTarget > 0
+      ? Math.round(monthlyTarget)
+      : 0;
+
+  return (
+    <section className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col justify-between h-full">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <BookCheck className="w-4 h-4 text-[#1A9E7A] shrink-0" />
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              Tren Buku Selesai Bulanan
+            </h3>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+            {trend.subtitle}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3.5 text-xs font-medium shrink-0">
+          <div className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#1A9E7A]" />
+            <span className="text-slate-600 dark:text-slate-300">
+              Buku Selesai
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-3.5 border-t-2 border-dashed border-[#2F6BDE]" />
+            <span className="text-slate-600 dark:text-slate-300">
+              Rata-rata 3 Bulan
+            </span>
+          </div>
+          {safeTarget > 0 && (
+            <div className="flex items-center gap-1.5">
+              <span className="w-3.5 border-t border-dotted border-slate-400" />
+              <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                Target ({safeTarget})
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {!hasAnyBooks ? (
+        <div className="min-h-[220px] flex flex-col items-center justify-center text-center py-6 px-4 rounded-xl bg-slate-50/80 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-800">
+          <BookCheck className="w-6 h-6 text-slate-400 dark:text-slate-500 mb-2" />
+          <p className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
+            Belum ada buku selesai pada rentang ini
+          </p>
+          <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
+            Pilih periode lain atau klik Semua untuk melihat tren bulanan lengkap.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="w-full h-64 sm:h-72 min-w-0">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart
+                data={trend.points}
+                margin={{ top: 10, right: 12, left: -12, bottom: 2 }}
+              >
+                <defs>
+                  <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#1A9E7A" stopOpacity={0.22} />
+                    <stop offset="100%" stopColor="#1A9E7A" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  vertical={false}
+                  stroke="#94A3B8"
+                  strokeOpacity={0.22}
+                />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 11, fill: '#94A3B8' }}
+                  tickLine={false}
+                  axisLine={false}
+                  dy={6}
+                  interval="preserveStartEnd"
+                />
+                <YAxis
+                  width={36}
+                  allowDecimals={false}
+                  tick={{ fontSize: 11, fill: '#94A3B8' }}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <Tooltip
+                  content={<CompletedBooksTrendTooltip monthlyTarget={safeTarget} />}
+                  cursor={{
+                    stroke: '#94A3B8',
+                    strokeDasharray: '3 3',
+                    strokeOpacity: 0.45,
+                  }}
+                />
+                {safeTarget > 0 && (
+                  <ReferenceLine
+                    y={safeTarget}
+                    stroke="#94A3B8"
+                    strokeDasharray="2 4"
+                    strokeOpacity={0.65}
+                  />
+                )}
+                <Area
+                  type="monotone"
+                  dataKey="bukuSelesai"
+                  name="Buku Selesai"
+                  stroke="#1A9E7A"
+                  strokeWidth={2.25}
+                  fill={`url(#${gradientId})`}
+                  dot={{ r: 3, fill: '#1A9E7A', strokeWidth: 0 }}
+                  activeDot={{
+                    r: 5,
+                    fill: '#1A9E7A',
+                    stroke: '#FFFFFF',
+                    strokeWidth: 2,
+                  }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="rataRata3Bulan"
+                  name="Rata-rata 3 Bulan"
+                  stroke="#2F6BDE"
+                  strokeWidth={2}
+                  strokeDasharray="5 4"
+                  dot={false}
+                  activeDot={{
+                    r: 4,
+                    fill: '#2F6BDE',
+                    stroke: '#FFFFFF',
+                    strokeWidth: 2,
+                  }}
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 leading-snug">
+            <span>Berdasarkan tgl selesai</span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+              <span>
+                Total:{' '}
+                <strong className="text-slate-700 dark:text-slate-200">
+                  {trend.totalSelesai} buku
+                </strong>
+              </span>
+              <span>
+                Rata-rata:{' '}
+                <strong className="text-[#2F6BDE] dark:text-blue-400">
+                  {trend.avgPerMonth.toLocaleString('id-ID', {
+                    maximumFractionDigits: 1,
+                  })}{' '}
+                  buku/bln
+                </strong>
+              </span>
+              {trend.peakPoint && (
+                <span>
+                  Tertinggi:{' '}
+                  <strong className="text-[#1A9E7A] dark:text-emerald-400">
+                    {trend.peakPoint.label} ({trend.peakPoint.bukuSelesai})
+                  </strong>
+                </span>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </section>
+  );
+};
+
+/**
+ * 6. Grafik Area Tren Pendapatan Bulanan vs Rata-rata 3 Bulan Terakhir (Recharts AreaChart)
+ */
+interface RevenueTrendAreaChartProps {
+  trend: MonthlyRevenueTrendResult;
+  hideNominals?: boolean;
+}
+
+interface RevenueTooltipPayloadItem {
+  payload?: MonthlyRevenueTrendPoint;
+}
+
+const RevenueTrendTooltip: React.FC<{
+  active?: boolean;
+  payload?: RevenueTooltipPayloadItem[];
+  hideNominals?: boolean;
+}> = ({ active, payload, hideNominals = false }) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const point = payload[0]?.payload;
+  if (!point) return null;
+
+  return (
+    <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg px-3 py-2.5 text-xs space-y-1.5 min-w-[200px]">
+      <div className="font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-1">
+        {point.tooltipLabel}
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+          <span className="w-2 h-2 rounded-full bg-[#1A9E7A]" />
+          <span>Pendapatan lunas</span>
+        </span>
+        <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+          {hideNominals ? 'Rp •••' : formatRupiah(point.pendapatan)}
+        </span>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+          <span className="w-2.5 h-0.5 bg-[#2F6BDE]" />
+          <span>Rata-rata 3 bln</span>
+        </span>
+        <span className="font-bold text-[#2F6BDE] dark:text-blue-400 tabular-nums">
+          {hideNominals ? 'Rp •••' : formatRupiah(point.rataRata3Bulan)}
+        </span>
+      </div>
+      <div className="pt-1 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+        <span>{point.invoiceCount} invoice lunas</span>
+      </div>
+    </div>
+  );
+};
+
+export const RevenueTrendAreaChart: React.FC<RevenueTrendAreaChartProps> = ({
+  trend,
+  hideNominals = false,
+}) => {
+  const gradientId = useId().replace(/:/g, '');
+  const avgGradientId = useId().replace(/:/g, '');
+  const hasAnyRevenue = trend.points.some(
+    (p) => p.pendapatan > 0 || p.rataRata3Bulan > 0
+  );
+
+  return (
+    <section className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col justify-between h-full">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <Wallet className="w-4 h-4 text-[#1A9E7A] shrink-0" />
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              Tren Pendapatan Bulanan
+            </h3>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+            {trend.subtitle}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3.5 text-xs font-medium shrink-0">
+          <div className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#1A9E7A]" />
+            <span className="text-slate-600 dark:text-slate-300">
+              Pendapatan Lunas
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-3.5 border-t-2 border-dashed border-[#2F6BDE]" />
+            <span className="text-slate-600 dark:text-slate-300">
+              Rata-rata 3 Bulan
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {!hasAnyRevenue ? (
+        <div className="min-h-[220px] flex flex-col items-center justify-center text-center py-6 px-4 rounded-xl bg-slate-50/80 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-800">
+          <Wallet className="w-6 h-6 text-slate-400 dark:text-slate-500 mb-2" />
+          <p className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
+            Belum ada pendapatan lunas pada rentang ini
+          </p>
+          <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
+            Invoice berstatus Lunas akan otomatis tervisualisasi pada grafik area ini.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="w-full h-64 sm:h-72 min-w-0">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart
+                data={trend.points}
+                margin={{ top: 10, right: 12, left: 0, bottom: 2 }}
+              >
+                <defs>
+                  <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#1A9E7A" stopOpacity={0.28} />
+                    <stop offset="100%" stopColor="#1A9E7A" stopOpacity={0.02} />
+                  </linearGradient>
+                  <linearGradient id={avgGradientId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#2F6BDE" stopOpacity={0} />
+                    <stop offset="100%" stopColor="#2F6BDE" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  vertical={false}
+                  stroke="#94A3B8"
+                  strokeOpacity={0.22}
+                />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 11, fill: '#94A3B8' }}
+                  tickLine={false}
+                  axisLine={false}
+                  dy={6}
+                  interval="preserveStartEnd"
+                />
+                <YAxis
+                  width={hideNominals ? 40 : 54}
+                  tick={{ fontSize: 11, fill: '#94A3B8' }}
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(value: number) =>
+                    hideNominals
+                      ? value === 0
+                        ? '0'
+                        : '•••'
+                      : formatRupiahShort(value)
+                  }
+                />
+                <Tooltip
+                  content={<RevenueTrendTooltip hideNominals={hideNominals} />}
+                  cursor={{
+                    stroke: '#94A3B8',
+                    strokeDasharray: '3 3',
+                    strokeOpacity: 0.45,
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="pendapatan"
+                  name="Pendapatan Lunas"
+                  stroke="#1A9E7A"
+                  strokeWidth={2.25}
+                  fill={`url(#${gradientId})`}
+                  dot={{ r: 3, fill: '#1A9E7A', strokeWidth: 0 }}
+                  activeDot={{
+                    r: 5,
+                    fill: '#1A9E7A',
+                    stroke: '#FFFFFF',
+                    strokeWidth: 2,
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="rataRata3Bulan"
+                  name="Rata-rata 3 Bulan"
+                  stroke="#2F6BDE"
+                  strokeWidth={2}
+                  strokeDasharray="5 4"
+                  fill={`url(#${avgGradientId})`}
+                  fillOpacity={0}
+                  dot={false}
+                  activeDot={{
+                    r: 4,
+                    fill: '#2F6BDE',
+                    stroke: '#FFFFFF',
+                    strokeWidth: 2,
+                  }}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 leading-snug">
+            <span>Berdasarkan tgl dibayar (Lunas)</span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+              <span>
+                Total:{' '}
+                <strong className="text-slate-700 dark:text-slate-200">
+                  {hideNominals ? 'Rp •••' : formatRupiahShort(trend.totalPendapatan)}
+                </strong>
+              </span>
+              <span>
+                Rata-rata:{' '}
+                <strong className="text-[#2F6BDE] dark:text-blue-400">
+                  {hideNominals ? 'Rp •••/bln' : `${formatRupiahShort(trend.avgPerMonth)}/bln`}
+                </strong>
+              </span>
+              {trend.peakPoint && (
+                <span>
+                  Tertinggi:{' '}
+                  <strong className="text-[#1A9E7A] dark:text-emerald-400">
+                    {trend.peakPoint.label} (
+                    {hideNominals ? 'Rp •••' : formatRupiahShort(trend.peakPoint.pendapatan)})
+                  </strong>
+                </span>
+              )}
+            </div>
           </div>
         </>
       )}

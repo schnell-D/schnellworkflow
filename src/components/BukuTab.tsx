@@ -66,6 +66,7 @@ import {
   DEFAULT_BATAS_HARI_STUCK,
   buildStuckEvaluationMap,
 } from '../utils/stuckHelpers';
+import { hasBookPublishedIsbn } from '../utils/analytics';
 import { AddBookModal } from './AddBookModal';
 import { RevisionChip } from './RevisionChip';
 import { ReopenBookModal, ReopenBookPayload } from './ReopenBookModal';
@@ -80,6 +81,7 @@ export interface BukuNavigationPreset {
   group?: BukuGroupFilter;
   diSayaOnly?: boolean;
   stuckOnly?: boolean;
+  isbnAktifOnly?: boolean;
   adaPertanyaanOnly?: boolean;
   revisiMencapaiBatasOnly?: boolean;
   activeOnly?: boolean;
@@ -184,6 +186,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
   const [selectedKategori, setSelectedKategori] = useState<string>('Semua');
   const [selectedUkuran, setSelectedUkuran] = useState<string>('Semua');
   const [stuckOnly, setStuckOnly] = useState<boolean>(false);
+  const [isbnAktifOnly, setIsbnAktifOnly] = useState<boolean>(false);
   const [adaPertanyaanOnly, setAdaPertanyaanOnly] = useState<boolean>(false);
   const [revisiMencapaiBatasOnly, setRevisiMencapaiBatasOnly] = useState<boolean>(false);
   const [selectedPayment, setSelectedPayment] = useState<BukuPaymentFilter>('semua');
@@ -199,6 +202,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
   const [draftKategori, setDraftKategori] = useState<string>('Semua');
   const [draftUkuran, setDraftUkuran] = useState<string>('Semua');
   const [draftStuckOnly, setDraftStuckOnly] = useState<boolean>(false);
+  const [draftIsbnAktifOnly, setDraftIsbnAktifOnly] = useState<boolean>(false);
   const [draftAdaPertanyaanOnly, setDraftAdaPertanyaanOnly] = useState<boolean>(false);
   const [draftRevisiMencapaiBatasOnly, setDraftRevisiMencapaiBatasOnly] = useState<boolean>(false);
   const [draftPayment, setDraftPayment] = useState<BukuPaymentFilter>('semua');
@@ -248,6 +252,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     setSelectedKategori('Semua');
     setSelectedUkuran('Semua');
     setStuckOnly(Boolean(navigationPreset.stuckOnly));
+    setIsbnAktifOnly(Boolean(navigationPreset.isbnAktifOnly));
     setAdaPertanyaanOnly(Boolean(navigationPreset.adaPertanyaanOnly));
     setRevisiMencapaiBatasOnly(Boolean(navigationPreset.revisiMencapaiBatasOnly));
     setDiSayaOnly(Boolean(navigationPreset.diSayaOnly));
@@ -266,6 +271,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
   // Backwards-compatible initialStatusFilter
   useEffect(() => {
     if (!initialStatusFilter) return;
+    setIsbnAktifOnly(false);
     if (initialStatusFilter === 'Stuck') {
       selectGroupWithHash('semua');
       setSelectedStatusInGroup('Semua');
@@ -342,6 +348,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     setDraftKategori(selectedKategori);
     setDraftUkuran(selectedUkuran);
     setDraftStuckOnly(stuckOnly);
+    setDraftIsbnAktifOnly(isbnAktifOnly);
     setDraftAdaPertanyaanOnly(adaPertanyaanOnly);
     setDraftRevisiMencapaiBatasOnly(revisiMencapaiBatasOnly);
     setDraftPayment(selectedPayment);
@@ -353,9 +360,13 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     setSelectedKategori(draftKategori);
     setSelectedUkuran(draftUkuran);
     setStuckOnly(draftStuckOnly);
+    setIsbnAktifOnly(draftIsbnAktifOnly);
     setAdaPertanyaanOnly(draftAdaPertanyaanOnly);
     setRevisiMencapaiBatasOnly(draftRevisiMencapaiBatasOnly);
     setSelectedPayment(draftPayment);
+    if (draftIsbnAktifOnly && selectedGroup === 'finish') {
+      selectGroupWithHash('semua');
+    }
     setIsFilterOpen(false);
   };
 
@@ -364,6 +375,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     setDraftKategori('Semua');
     setDraftUkuran('Semua');
     setDraftStuckOnly(false);
+    setDraftIsbnAktifOnly(false);
     setDraftAdaPertanyaanOnly(false);
     setDraftRevisiMencapaiBatasOnly(false);
     setDraftPayment('semua');
@@ -439,6 +451,14 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     });
     return count;
   }, [stuckByBookKey]);
+
+  const isbnAktifCount = useMemo(
+    () =>
+      books.filter(
+        (b) => !isStatusSelesai(b.statusProgres, statusSelesai) && hasBookPublishedIsbn(b)
+      ).length,
+    [books, statusSelesai]
+  );
 
   // Hitungan untuk baris kelompok status & tombol cepat "Di Saya"
   const groupCounts = useMemo(() => {
@@ -551,6 +571,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
         const isStuck = Boolean(stuckEval?.isStuck);
 
         if (stuckOnly && !isStuck) return false;
+        if (isbnAktifOnly && (finished || !hasBookPublishedIsbn(book))) return false;
         if (adaPertanyaanOnly && !book.adaPertanyaan) return false;
         if (revisiMencapaiBatasOnly) {
           const revInfo = revisionInfoByBookKey.get(bookKey);
@@ -609,6 +630,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     selectedUkuran,
     stuckOnly,
     stuckByBookKey,
+    isbnAktifOnly,
     adaPertanyaanOnly,
     revisiMencapaiBatasOnly,
     revisionInfoByBookKey,
@@ -632,6 +654,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     selectedKategori,
     selectedUkuran,
     stuckOnly,
+    isbnAktifOnly,
     adaPertanyaanOnly,
     revisiMencapaiBatasOnly,
     selectedPayment,
@@ -646,6 +669,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     (selectedKategori !== 'Semua' ? 1 : 0) +
     (selectedUkuran !== 'Semua' ? 1 : 0) +
     (stuckOnly ? 1 : 0) +
+    (isbnAktifOnly ? 1 : 0) +
     (adaPertanyaanOnly ? 1 : 0) +
     (revisiMencapaiBatasOnly ? 1 : 0) +
     (selectedPayment !== 'semua' ? 1 : 0);
@@ -706,6 +730,13 @@ export const BukuTab: React.FC<BukuTabProps> = ({
       key: 'stuck',
       label: 'Hanya stuck',
       onRemove: () => setStuckOnly(false),
+    });
+  }
+  if (isbnAktifOnly) {
+    activeChips.push({
+      key: 'isbnAktif',
+      label: 'Aktif · ISBN Terbit',
+      onRemove: () => setIsbnAktifOnly(false),
     });
   }
   if (adaPertanyaanOnly) {
@@ -769,6 +800,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
     setSelectedKategori('Semua');
     setSelectedUkuran('Semua');
     setStuckOnly(false);
+    setIsbnAktifOnly(false);
     setAdaPertanyaanOnly(false);
     setRevisiMencapaiBatasOnly(false);
     setSelectedPayment('semua');
@@ -905,7 +937,7 @@ export const BukuTab: React.FC<BukuTabProps> = ({
           role="switch"
           aria-checked={draftRevisiMencapaiBatasOnly}
           onClick={() => setDraftRevisiMencapaiBatasOnly((p) => !p)}
-          className={`sm:col-span-2 min-h-[44px] px-3.5 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs font-bold transition-colors ${
+          className={`min-h-[44px] px-3.5 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs font-bold transition-colors ${
             draftRevisiMencapaiBatasOnly
               ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
               : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
@@ -913,9 +945,32 @@ export const BukuTab: React.FC<BukuTabProps> = ({
         >
           <span>Revisi mencapai batas</span>
           <span
-            className={`w-9 h-5 rounded-full p-0.5 flex items-center transition-colors ${
+            className={`w-9 h-5 rounded-full p-0.5 flex items-center transition-colors shrink-0 ${
               draftRevisiMencapaiBatasOnly
                 ? 'bg-rose-600 justify-end'
+                : 'bg-slate-300 dark:bg-slate-600 justify-start'
+            }`}
+          >
+            <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={draftIsbnAktifOnly}
+          onClick={() => setDraftIsbnAktifOnly((p) => !p)}
+          className={`min-h-[44px] px-3.5 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs font-bold transition-colors ${
+            draftIsbnAktifOnly
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+          }`}
+        >
+          <span>Aktif · ISBN Terbit ({isbnAktifCount})</span>
+          <span
+            className={`w-9 h-5 rounded-full p-0.5 flex items-center transition-colors shrink-0 ${
+              draftIsbnAktifOnly
+                ? 'bg-emerald-600 justify-end'
                 : 'bg-slate-300 dark:bg-slate-600 justify-start'
             }`}
           >
@@ -1177,6 +1232,36 @@ export const BukuTab: React.FC<BukuTabProps> = ({
                 }`}
               >
                 {stuckCount}
+              </span>
+            </button>
+
+            {/* Tombol cepat "ISBN Terbit N" (buku aktif yang sudah punya ISBN) */}
+            <button
+              type="button"
+              onClick={() =>
+                setIsbnAktifOnly((prev) => {
+                  const next = !prev;
+                  if (next && selectedGroup === 'finish') {
+                    selectGroupWithHash('semua');
+                  }
+                  return next;
+                })
+              }
+              aria-pressed={isbnAktifOnly}
+              title="Tampilkan hanya buku aktif yang sudah memiliki ISBN"
+              className={`min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-colors duration-150 motion-reduce:transition-none ${
+                isbnAktifOnly
+                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                  : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
+              }`}
+            >
+              <span>ISBN Terbit</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums ${
+                  isbnAktifOnly ? 'bg-white/20 text-white' : 'bg-emerald-600 text-white'
+                }`}
+              >
+                {isbnAktifCount}
               </span>
             </button>
 

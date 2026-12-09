@@ -17,16 +17,24 @@ import {
   Activity,
   Eye,
   EyeOff,
+  Check,
+  Wallet,
+  BookCheck,
+  CalendarClock,
 } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ActivityEntry, BookJob, BookLog, InvoiceRecord, KeuanganSubTab, RevisionSettings, StatusProgresType, TabType } from '../types';
 import {
+  computeCurrentMonthSummaryCards,
   computeDashboardMetrics,
+  computeMonthlyBooksTrendSeries,
   computeMonthlyPagesTrendSeries,
+  computeMonthlyRevenueTrendSeries,
   computePeriodActivitySeries,
   computePeriodRecapStats,
+  computePriorityDeadlineBooks,
   computeStatusDistribution,
   computeAttentionItems,
-  filterBooksByPeriod,
   SharedAnalyticsOptions,
 } from '../utils/analytics';
 import {
@@ -68,6 +76,8 @@ import {
   WeeklyBarChart,
   StatusDonutChart,
   ProductionTrendChart,
+  CompletedBooksTrendChart,
+  RevenueTrendAreaChart,
 } from './DashboardCharts';
 import { DashboardRecapPoster } from './DashboardRecapPoster';
 import { StuckBadge } from './StuckBadge';
@@ -132,7 +142,11 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 }) => {
   const [localHideNominals, setLocalHideNominals] = useState<boolean>(true);
   const [showOperationalDetails, setShowOperationalDetails] = useState<boolean>(false);
+  const [isAttentionExpanded, setIsAttentionExpanded] = useState<boolean>(false);
   const [followUpModalBook, setFollowUpModalBook] = useState<BookJob | null>(null);
+  const [isPeriodMenuOpen, setIsPeriodMenuOpen] = useState<boolean>(false);
+  const periodMenuRef = React.useRef<HTMLDivElement>(null);
+  const { isInstalled: isPWAStandalone } = usePWAInstall();
   const hideNominals = hideNominalsProp ?? localHideNominals;
   const handleToggleHideNominals =
     onToggleHideNominals ?? (() => setLocalHideNominals((prev) => !prev));
@@ -152,8 +166,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   });
   const activePeriod = clampDashboardPeriod(selectedPeriod, dataBounds);
   const isRecapPeriod = activePeriod.mode === 'year' || activePeriod.mode === 'semester';
+  const currentMonthSummary = computeCurrentMonthSummaryCards(books, sharedOptions);
+  const priorityDeadlines = computePriorityDeadlineBooks(books, 3, sharedOptions);
   const metrics = computeDashboardMetrics(books, activePeriod, sharedOptions);
   const activitySeries = computePeriodActivitySeries(books, activePeriod, sharedOptions);
+  const booksTrend = computeMonthlyBooksTrendSeries(books, activePeriod, sharedOptions);
+  const revenueTrend = computeMonthlyRevenueTrendSeries(books, activePeriod, sharedOptions);
   const pagesTrend = computeMonthlyPagesTrendSeries(books, activePeriod, sharedOptions);
   const recapStats = isRecapPeriod
     ? computePeriodRecapStats(books, activePeriod, {
@@ -161,9 +179,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         revisionSettings,
       })
     : null;
-  const statusDistribution = computeStatusDistribution(
-    filterBooksByPeriod(books, activePeriod, sharedOptions)
+  const activeBooks = books.filter(
+    (b) => !isBookCompletedStatus(b.statusProgres, statusSelesai)
   );
+  const activeStatusDistribution = computeStatusDistribution(activeBooks);
   const availableStatuses = buildCombinedStatusList(customStatuses);
   const newLogs = logs
     .filter((l) => l.status === 'Baru')
@@ -248,8 +267,42 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     if (nextMode === 'year' || nextMode === 'semester') {
       setShowOperationalDetails(false);
     }
+    setIsPeriodMenuOpen(false);
     onPeriodChange(switchDashboardPeriodMode(activePeriod, nextMode, dataBounds));
   };
+
+  React.useEffect(() => {
+    if (!isPeriodMenuOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (periodMenuRef.current && !periodMenuRef.current.contains(event.target as Node)) {
+        setIsPeriodMenuOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsPeriodMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isPeriodMenuOpen]);
+
+  const periodModeOptions: ReadonlyArray<{
+    mode: DashboardPeriodMode;
+    label: string;
+    hint: string;
+  }> = [
+    { mode: 'week', label: 'Minggu', hint: 'Per 7 hari (Sen–Min)' },
+    { mode: 'month', label: 'Bulan', hint: 'Ringkasan bulanan' },
+    { mode: 'quarter', label: 'Kuartal', hint: 'Per 3 bulan (Q1–Q4)' },
+    { mode: 'semester', label: 'Semester', hint: 'Per 6 bulan & rekap' },
+    { mode: 'year', label: 'Tahun', hint: 'Tahunan & poster rekap' },
+    { mode: 'all', label: 'Semua', hint: 'Seluruh data tersimpan' },
+  ];
+  const activeModeLabel =
+    periodModeOptions.find((opt) => opt.mode === activePeriod.mode)?.label ?? 'Bulan';
 
   // Render badge delta HANYA bila ada perbandingan valid (tidak pernah menampilkan 0%)
   const renderDeltaBadge = (delta: number | null) => {
@@ -292,115 +345,357 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* 1. Header & Pemilih Periode Segmented (Bulan | Semester | Tahun | Semua) */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Dashboard
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Ringkasan {books.length} proyek buku · {currentPeriodLabel}
-          </p>
+      {/* 1. Header & Pemilih Periode: Ringkas di PWA / Mobile, Penuh di Browser Desktop */}
+      <div className={isPWAStandalone ? 'space-y-2.5' : 'space-y-2.5 md:hidden'}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-baseline gap-2 min-w-0">
+            <h1 className="text-lg font-extrabold text-slate-900 dark:text-white tracking-tight shrink-0">
+              Dashboard
+            </h1>
+            <span className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+              · {books.length} proyek
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleHideNominals}
+            aria-pressed={hideNominals}
+            aria-label={hideNominals ? 'Tampilkan nominal' : 'Sembunyikan nominal'}
+            title={hideNominals ? 'Tampilkan nominal' : 'Sembunyikan nominal'}
+            className="min-w-[40px] min-h-[40px] px-2.5 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 text-xs font-semibold shrink-0 transition-colors duration-150 motion-reduce:transition-none shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+          >
+            {hideNominals ? (
+              <EyeOff className="w-4 h-4" />
+            ) : (
+              <Eye className="w-4 h-4 text-[#2F6BDE] dark:text-blue-400" />
+            )}
+          </button>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-end gap-2">
-          {/* Segmented Mode Selector: Mingguan | Bulan | Kuartal | Semester | Tahun | Semua */}
-          <div
-            role="group"
-            aria-label="Pilih rentang waktu"
-            className="inline-flex flex-wrap items-center bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 p-1 rounded-xl gap-0.5 self-start sm:self-auto max-w-full"
+        {/* Satu baris kontrol periode ringkas */}
+        <div
+          ref={periodMenuRef}
+          className="relative bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-1 flex items-center gap-1 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+        >
+          <button
+            type="button"
+            onClick={() => setIsPeriodMenuOpen((prev) => !prev)}
+            aria-expanded={isPeriodMenuOpen}
+            aria-haspopup="listbox"
+            className="min-h-[38px] px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-xs font-bold text-[#2F6BDE] dark:text-blue-400 inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
           >
-            {(
-              [
-                { mode: 'week', label: 'Minggu' },
-                { mode: 'month', label: 'Bulan' },
-                { mode: 'quarter', label: 'Kuartal' },
-                { mode: 'semester', label: 'Semester' },
-                { mode: 'year', label: 'Tahun' },
-              ] as const
-            ).map((opt) => {
-              const active = activePeriod.mode === opt.mode;
-              return (
-                <button
-                  key={opt.mode}
-                  type="button"
-                  onClick={() => handleSwitchMode(opt.mode)}
-                  aria-pressed={active}
-                  className={`min-h-[34px] px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-bold rounded-lg transition-colors duration-150 whitespace-nowrap ${
-                    active
-                      ? 'bg-white dark:bg-slate-900 text-[#2F6BDE] dark:text-blue-400 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
+            <span>{activeModeLabel}</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                isPeriodMenuOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          <span
+            className="h-5 w-px bg-slate-200 dark:bg-slate-800 shrink-0"
+            aria-hidden="true"
+          />
+
+          <div className="flex items-center flex-1 min-w-0 justify-between">
             <button
               type="button"
-              onClick={() => handleSwitchMode('all')}
-              aria-pressed={isAll}
-              className={`min-h-[30px] px-2 py-0.5 ml-0.5 text-[11px] font-semibold rounded-lg transition-colors duration-150 whitespace-nowrap ${
-                isAll
-                  ? 'bg-[#2F6BDE] text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
+              onClick={handlePrevPeriod}
+              disabled={!canPrevPeriod}
+              className="min-w-[36px] min-h-[38px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-25 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none shrink-0"
+              title="Periode sebelumnya"
+              aria-label="Periode sebelumnya"
             >
-              Semua
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="px-1.5 text-xs font-bold text-slate-800 dark:text-slate-100 truncate text-center tabular-nums">
+              {currentPeriodLabel}
+            </span>
+            <button
+              type="button"
+              onClick={handleNextPeriod}
+              disabled={!canNextPeriod}
+              className="min-w-[36px] min-h-[38px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-25 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none shrink-0"
+              title="Periode berikutnya"
+              aria-label="Periode berikutnya"
+            >
+              <ChevronRight className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* Prev / Label / Next */}
-            <div className="flex items-center flex-1 sm:flex-initial justify-between bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-1 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          {isPeriodMenuOpen && (
+            <div
+              role="listbox"
+              aria-label="Pilih rentang waktu"
+              className="absolute left-0 top-full mt-1.5 w-60 max-w-[calc(100vw-2rem)] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-40"
+            >
+              {periodModeOptions.map((opt) => {
+                const active = activePeriod.mode === opt.mode;
+                return (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onClick={() => handleSwitchMode(opt.mode)}
+                    className={`w-full min-h-[42px] px-3.5 py-2 flex items-center justify-between gap-2 text-left transition-colors ${
+                      active
+                        ? 'bg-blue-50/70 dark:bg-blue-950/40 text-[#2F6BDE] dark:text-blue-400'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold">{opt.label}</div>
+                      <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                        {opt.hint}
+                      </div>
+                    </div>
+                    {active && <Check className="w-4 h-4 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {!isPWAStandalone && (
+        <div className="hidden md:flex md:flex-row md:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Dashboard
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Ringkasan {books.length} proyek buku · {currentPeriodLabel}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {/* Segmented Mode Selector: Mingguan | Bulan | Kuartal | Semester | Tahun | Semua */}
+            <div
+              role="group"
+              aria-label="Pilih rentang waktu"
+              className="inline-flex items-center bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 p-1 rounded-xl gap-0.5"
+            >
+              {periodModeOptions
+                .filter((opt) => opt.mode !== 'all')
+                .map((opt) => {
+                  const active = activePeriod.mode === opt.mode;
+                  return (
+                    <button
+                      key={opt.mode}
+                      type="button"
+                      onClick={() => handleSwitchMode(opt.mode)}
+                      aria-pressed={active}
+                      className={`min-h-[34px] px-2.5 py-1 text-xs font-bold rounded-lg transition-colors duration-150 whitespace-nowrap ${
+                        active
+                          ? 'bg-white dark:bg-slate-900 text-[#2F6BDE] dark:text-blue-400 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               <button
                 type="button"
-                onClick={handlePrevPeriod}
-                disabled={!canPrevPeriod}
-                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none"
-                title="Periode sebelumnya"
-                aria-label="Periode sebelumnya"
+                onClick={() => handleSwitchMode('all')}
+                aria-pressed={isAll}
+                className={`min-h-[30px] px-2 py-0.5 ml-0.5 text-[11px] font-semibold rounded-lg transition-colors duration-150 whitespace-nowrap ${
+                  isAll
+                    ? 'bg-[#2F6BDE] text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
               >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <span className="px-2.5 text-xs font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap text-center min-w-[130px]">
-                {currentPeriodLabel}
-              </span>
-              <button
-                type="button"
-                onClick={handleNextPeriod}
-                disabled={!canNextPeriod}
-                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none"
-                title="Periode berikutnya"
-                aria-label="Periode berikutnya"
-              >
-                <ChevronRight className="w-4 h-4" />
+                Semua
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={handleToggleHideNominals}
-              aria-pressed={hideNominals}
-              aria-label={hideNominals ? 'Tampilkan nominal' : 'Sembunyikan nominal'}
-              title={hideNominals ? 'Tampilkan nominal' : 'Sembunyikan nominal'}
-              className="min-w-[44px] min-h-[44px] sm:min-h-[38px] px-2.5 md:px-3 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 text-xs font-bold shrink-0 transition-colors duration-150 motion-reduce:transition-none shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
-            >
-              {hideNominals ? (
-                <>
-                  <EyeOff className="w-4 h-4" />
-                  <span className="hidden md:inline">Tampilkan</span>
-                </>
-              ) : (
-                <>
-                  <Eye className="w-4 h-4 text-[#2F6BDE] dark:text-blue-400" />
-                  <span className="hidden md:inline">Sembunyikan</span>
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-2">
+              {/* Prev / Label / Next */}
+              <div className="flex items-center justify-between bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-1 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                <button
+                  type="button"
+                  onClick={handlePrevPeriod}
+                  disabled={!canPrevPeriod}
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none"
+                  title="Periode sebelumnya"
+                  aria-label="Periode sebelumnya"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="px-2.5 text-xs font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap text-center min-w-[130px] tabular-nums">
+                  {currentPeriodLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleNextPeriod}
+                  disabled={!canNextPeriod}
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors duration-150 motion-reduce:transition-none"
+                  title="Periode berikutnya"
+                  aria-label="Periode berikutnya"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleToggleHideNominals}
+                aria-pressed={hideNominals}
+                aria-label={hideNominals ? 'Tampilkan nominal' : 'Sembunyikan nominal'}
+                title={hideNominals ? 'Tampilkan nominal' : 'Sembunyikan nominal'}
+                className="min-w-[44px] min-h-[38px] px-3 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 text-xs font-bold shrink-0 transition-colors duration-150 motion-reduce:transition-none shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+              >
+                {hideNominals ? (
+                  <>
+                    <EyeOff className="w-4 h-4" />
+                    <span>Tampilkan</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-4 h-4 text-[#2F6BDE] dark:text-blue-400" />
+                    <span>Sembunyikan</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      )}
+
+      {/* Ringkasan Bulan Berjalan: Pendapatan, Buku Selesai & Rata-rata Durasi */}
+      <section
+        aria-label="Ringkasan bulan berjalan"
+        className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3"
+      >
+        <button
+          type="button"
+          onClick={() => goToKeuangan('riwayat')}
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-emerald-300 dark:hover:border-emerald-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between gap-2"
+        >
+          <div className="flex items-center justify-between gap-2 w-full">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Wallet className="w-4 h-4 text-[#1A9E7A] shrink-0" />
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">
+                Pendapatan Bulan Ini
+              </span>
+            </div>
+            {currentMonthSummary.pendapatanDelta !== null &&
+              currentMonthSummary.pendapatanDelta !== 0 && (
+                <span
+                  className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-md tabular-nums shrink-0 ${
+                    currentMonthSummary.pendapatanDelta > 0
+                      ? 'text-[#1A9E7A] bg-emerald-50 dark:bg-emerald-950/50'
+                      : 'text-[#E5484D] bg-rose-50 dark:bg-rose-950/50'
+                  }`}
+                >
+                  {currentMonthSummary.pendapatanDelta > 0 ? (
+                    <TrendingUp className="w-2.5 h-2.5" />
+                  ) : (
+                    <TrendingDown className="w-2.5 h-2.5" />
+                  )}
+                  <span>
+                    {currentMonthSummary.pendapatanDelta > 0
+                      ? `+${currentMonthSummary.pendapatanDelta}%`
+                      : `${currentMonthSummary.pendapatanDelta}%`}
+                  </span>
+                </span>
+              )}
+          </div>
+          <div className="min-w-0">
+            <div className="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums text-[#1A9E7A] dark:text-emerald-400 truncate">
+              {displayNominal(currentMonthSummary.pendapatanBulanIni)}
+            </div>
+            <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 truncate tabular-nums">
+              {currentMonthSummary.currentMonthLabel} ·{' '}
+              {currentMonthSummary.pendapatanInvoiceCount} invoice lunas
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => goToBukuFilter('Selesai')}
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-blue-300 dark:hover:border-blue-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between gap-2"
+        >
+          <div className="flex items-center justify-between gap-2 w-full">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <BookCheck className="w-4 h-4 text-[#2F6BDE] shrink-0" />
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">
+                Buku Selesai Bulan Ini
+              </span>
+            </div>
+            {currentMonthSummary.selesaiDelta !== null &&
+              currentMonthSummary.selesaiDelta !== 0 && (
+                <span
+                  className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-md tabular-nums shrink-0 ${
+                    currentMonthSummary.selesaiDelta > 0
+                      ? 'text-[#1A9E7A] bg-emerald-50 dark:bg-emerald-950/50'
+                      : 'text-[#E5484D] bg-rose-50 dark:bg-rose-950/50'
+                  }`}
+                >
+                  {currentMonthSummary.selesaiDelta > 0 ? (
+                    <TrendingUp className="w-2.5 h-2.5" />
+                  ) : (
+                    <TrendingDown className="w-2.5 h-2.5" />
+                  )}
+                  <span>
+                    {currentMonthSummary.selesaiDelta > 0
+                      ? `+${currentMonthSummary.selesaiDelta}%`
+                      : `${currentMonthSummary.selesaiDelta}%`}
+                  </span>
+                </span>
+              )}
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                {currentMonthSummary.selesaiBulanIni}
+              </span>
+              <span className="text-xs font-medium text-slate-400">buku</span>
+            </div>
+            <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 truncate">
+              {currentMonthSummary.currentMonthLabel} · berdasarkan tgl selesai
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => goToBukuFilter('Selesai')}
+          className="text-left bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-amber-300 dark:hover:border-amber-800 transition-colors duration-150 motion-reduce:transition-none flex flex-col justify-between gap-2"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Clock className="w-4 h-4 text-[#F59E0B] shrink-0" />
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">
+              Rata-rata Durasi Selesai
+            </span>
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                {currentMonthSummary.avgCompletionDays !== null
+                  ? currentMonthSummary.avgCompletionDays.toLocaleString('id-ID', {
+                      maximumFractionDigits: 1,
+                    })
+                  : '—'}
+              </span>
+              {currentMonthSummary.avgCompletionDays !== null && (
+                <span className="text-xs font-medium text-slate-400">hari</span>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 truncate tabular-nums">
+              {currentMonthSummary.avgCompletionScope === 'month'
+                ? `${currentMonthSummary.currentMonthLabel} · dari ${currentMonthSummary.avgCompletionSampleCount} buku`
+                : currentMonthSummary.avgCompletionScope === 'all'
+                ? `Keseluruhan · ${currentMonthSummary.avgCompletionSampleCount} buku (bln ini belum ada)`
+                : 'Belum ada data durasi penyelesaian'}
+            </div>
+          </div>
+        </button>
+      </section>
 
       {/* Blok Poster Rekap Khusus Periode Tahun & Semester (siap screenshot media sosial) */}
       {isRecapPeriod && recapStats && (activePeriod.mode === 'year' || activePeriod.mode === 'semester') && (
@@ -744,36 +1039,207 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </button>
       </div>
 
-      {/* 3. Bagian "Perlu Perhatian" (Action Queue tepat di bawah KPI) */}
+      {/* Panel Prioritas Tenggat Terdekat & Buku ISBN Terbit (3 buku teratas) */}
       <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
         <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <CalendarClock className="w-4 h-4 text-[#2F6BDE] shrink-0" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                Prioritas Tenggat &amp; ISBN Terbit
+              </h2>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate tabular-nums">
+              {`Est. durasi ${
+                priorityDeadlines.isAvgFromData
+                  ? `${priorityDeadlines.estimatedAvgDays} hari (rata-rata ${priorityDeadlines.avgSampleCount} buku)`
+                  : `${priorityDeadlines.estimatedAvgDays} hari (acuan awal)`
+              }${
+                priorityDeadlines.isbnReadyCount > 0
+                  ? ` · ${priorityDeadlines.isbnReadyCount} buku ISBN Terbit belum selesai`
+                  : ''
+              }`}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => goToBukuFilter('Masih Aktif')}
+            className="text-xs font-bold text-[#2F6BDE] dark:text-blue-400 hover:underline shrink-0 whitespace-nowrap"
+          >
+            Lihat buku aktif
+          </button>
+        </div>
+
+        {priorityDeadlines.items.length === 0 ? (
+          <div className="px-4 sm:px-5 py-4 flex items-center gap-2.5 text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50/40 dark:bg-emerald-950/20">
+            <CheckCircle2 className="w-4 h-4 text-[#1A9E7A] shrink-0" />
+            <span className="font-semibold">
+              Tidak ada buku aktif dengan tenggat estimasi atau ISBN Terbit yang perlu diprioritaskan.
+            </span>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {priorityDeadlines.items.map((item) => {
+              const {
+                book,
+                hasPublishedIsbn,
+                isbnNumber,
+                estimatedDeadlineIso,
+                daysRemaining,
+              } = item;
+              const statusCfg = getStatusProgresConfig(book.statusProgres);
+
+              let deadlineText: string | null = null;
+              let deadlineTone = 'text-slate-600 dark:text-slate-300';
+              if (daysRemaining !== null && estimatedDeadlineIso) {
+                if (daysRemaining < 0) {
+                  deadlineText = `Lewat ${Math.abs(daysRemaining)} hr · Est. ${formatLogDateShort(estimatedDeadlineIso)}`;
+                  deadlineTone = 'text-[#E5484D] dark:text-rose-400 font-bold';
+                } else if (daysRemaining === 0) {
+                  deadlineText = `Tenggat hari ini · Est. ${formatLogDateShort(estimatedDeadlineIso)}`;
+                  deadlineTone = 'text-[#E5484D] dark:text-rose-400 font-bold';
+                } else if (daysRemaining <= 3) {
+                  deadlineText = `Sisa ${daysRemaining} hr · Est. ${formatLogDateShort(estimatedDeadlineIso)}`;
+                  deadlineTone = 'text-amber-600 dark:text-amber-400 font-bold';
+                } else {
+                  deadlineText = `Sisa ${daysRemaining} hr · Est. ${formatLogDateShort(estimatedDeadlineIso)}`;
+                  deadlineTone = 'text-slate-600 dark:text-slate-300 font-semibold';
+                }
+              }
+
+              return (
+                <div
+                  key={book.id || `prio-${book.no}`}
+                  onClick={() => onSelectBook?.(book)}
+                  className="px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 cursor-pointer transition-colors duration-150 motion-reduce:transition-none"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="text-[11px] font-mono font-bold text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                        #{book.no}
+                      </span>
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate min-w-0">
+                        {book.judul}
+                      </span>
+                      {hasPublishedIsbn && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-[#1A9E7A] dark:bg-emerald-950/50 dark:text-emerald-300 shrink-0">
+                          {isbnNumber ? `ISBN Terbit · ${isbnNumber}` : 'ISBN Terbit'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {book.penulis && <span className="truncate max-w-[180px]">{book.penulis}</span>}
+                      {book.penulis && deadlineText && <span aria-hidden="true">·</span>}
+                      {deadlineText ? (
+                        <span className={deadlineTone}>{deadlineText}</span>
+                      ) : (
+                        <span className="text-[#1A9E7A] dark:text-emerald-400 font-semibold">
+                          ISBN sudah terbit · siap ditindaklanjuti ke Selesai
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div
+                    className="relative self-start sm:self-center shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <select
+                      aria-label={`Ubah status ${book.judul}`}
+                      value={book.statusProgres}
+                      onChange={(e) =>
+                        onQuickStatusChange?.(book, e.target.value as StatusProgresType)
+                      }
+                      className={`min-h-[36px] appearance-none pl-2.5 pr-7 py-1 rounded-lg text-[11px] font-bold border cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 ${statusCfg.bg} ${statusCfg.text} ${statusCfg.border}`}
+                    >
+                      {availableStatuses.map((st) => (
+                        <option
+                          key={st}
+                          value={st}
+                          className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                        >
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 opacity-70 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 3. Bagian "Perlu Perhatian" (Bisa disematkan/dilipat; default terlipat agar rapi) */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
+        <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={isAttentionExpanded}
+          onClick={() => setIsAttentionExpanded((prev) => !prev)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setIsAttentionExpanded((prev) => !prev);
+            }
+          }}
+          className={`px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors select-none ${
+            isAttentionExpanded ? 'border-b border-slate-100 dark:border-slate-800' : ''
+          }`}
+        >
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle
               className={`w-4 h-4 shrink-0 ${
-                attention.totalCount > 0 ? 'text-amber-500' : 'text-[#1A9E7A]'
+                attention.totalCount > 0 || newLogs.length > 0
+                  ? 'text-amber-500'
+                  : 'text-[#1A9E7A]'
               }`}
             />
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white shrink-0">
               Perlu Perhatian
             </h2>
-            {attention.totalCount > 0 && (
-              <span className="text-xs font-bold text-slate-500 dark:text-slate-400 tabular-nums">
-                ({attention.totalCount})
-              </span>
-            )}
+            <span className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+              {attention.totalCount === 0 && newLogs.length === 0
+                ? '· Semua beres'
+                : [
+                    attention.totalCount > 0 ? `${attention.totalCount} buku` : null,
+                    newLogs.length > 0 ? `${newLogs.length} catatan baru` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                    .replace(/^/, '· ')}
+            </span>
           </div>
 
-          {attention.totalCount > 0 && (
-            <button
-              type="button"
-              onClick={() => goToBukuFilter('Perlu Perhatian')}
-              className="text-xs font-bold text-[#2F6BDE] dark:text-blue-400 hover:underline shrink-0"
-            >
-              Lihat semua
-            </button>
-          )}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {attention.totalCount > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goToBukuFilter('Perlu Perhatian');
+                }}
+                className="text-xs font-bold text-[#2F6BDE] dark:text-blue-400 hover:underline shrink-0"
+              >
+                Lihat semua
+              </button>
+            )}
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+              <span>{isAttentionExpanded ? 'Sembunyikan' : 'Tampilkan'}</span>
+              {isAttentionExpanded ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </span>
+          </div>
         </div>
 
+        {isAttentionExpanded && (
+          <>
         {newLogs.length > 0 && (
           <div className="px-4 sm:px-5 py-3 bg-orange-50/70 dark:bg-orange-950/25 border-b border-orange-100 dark:border-orange-900/50 space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -911,6 +1377,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             })}
           </div>
         )}
+          </>
+        )}
       </section>
 
       </div>
@@ -963,18 +1431,22 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </div>
       )}
 
-      {/* Grafik Tren Produksi Halaman Bulanan vs Rata-rata 3 Bulan Terakhir (Recharts) */}
+      {/* Grafik Tren Bulanan: Jumlah Buku Selesai & Pendapatan Bulanan (Recharts) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <CompletedBooksTrendChart trend={booksTrend} monthlyTarget={monthlyTarget} />
+        <RevenueTrendAreaChart trend={revenueTrend} hideNominals={hideNominals} />
+      </div>
+
+      {/* Grafik Tren Produksi Halaman Bulanan (Recharts) */}
       <ProductionTrendChart trend={pagesTrend} />
 
-      {/* 5. Donut Komposisi Status Progres dengan daftar legenda vertikal */}
+      {/* 5. Donut Recharts Distribusi Status Buku Aktif */}
       <StatusDonutChart
-        distribution={statusDistribution}
-        totalBooks={statusDistribution.reduce((acc, curr) => acc + curr.count, 0)}
-        basisDescription={
-          isAll
-            ? 'Basis: seluruh buku (semua periode)'
-            : `Basis: buku masuk atau selesai pada periode ${currentPeriodLabel}`
-        }
+        title="Distribusi Status Buku Aktif"
+        distribution={activeStatusDistribution}
+        totalBooks={activeBooks.length}
+        basisDescription="Seluruh buku aktif (belum masuk progres Selesai)"
+        emptyMessage="Tidak ada buku aktif saat ini — semua proyek telah selesai."
         onSelectStatus={(status) => goToBukuFilter(status)}
       />
 
