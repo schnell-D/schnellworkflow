@@ -16,6 +16,8 @@ import {
   RotateCcw,
   ArrowRight,
   CheckCircle2,
+  Download,
+  Loader2,
 } from 'lucide-react';
 import {
   ActivityEntry,
@@ -59,6 +61,7 @@ import {
   buildPrintablePropsFromInvoiceRecord,
   triggerWindowPrintWithTitle,
 } from '../utils/invoicePrintHelpers';
+import { exportInvoiceToPdf } from '../utils/invoicePdfExporter';
 
 export interface BookExtraFee {
   id: string;
@@ -234,8 +237,11 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
 
   const [isPublishingInvoice, setIsPublishingInvoice] = useState(false);
   const [publishedSuccessRecord, setPublishedSuccessRecord] = useState<InvoiceRecord | null>(null);
-  const [officialPrintRecord, setOfficialPrintRecord] = useState<InvoiceRecord | null>(null);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pdfToastMessage, setPdfToastMessage] = useState<string | null>(null);
+  const [pdfErrorMessage, setPdfErrorMessage] = useState<string | null>(null);
   const printCleanupRef = useRef<(() => void) | null>(null);
+  const pdfToastTimerRef = useRef<number | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [dismissedTariffWarnings, setDismissedTariffWarnings] = useState<Record<string, boolean>>({});
   const [updatingTariffItemKey, setUpdatingTariffItemKey] = useState<string | null>(null);
@@ -244,6 +250,9 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
     return () => {
       printCleanupRef.current?.();
       printCleanupRef.current = null;
+      if (pdfToastTimerRef.current !== null) {
+        window.clearTimeout(pdfToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -479,28 +488,41 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
     printCleanupRef.current = triggerWindowPrintWithTitle(null);
   };
 
-  const handleTriggerOfficialPrint = (record: InvoiceRecord) => {
-    printCleanupRef.current?.();
-    printCleanupRef.current = triggerWindowPrintWithTitle(record.noInvoice);
+  const showPdfSavedToast = () => {
+    setPdfToastMessage('PDF tersimpan di Unduhan');
+    if (pdfToastTimerRef.current !== null) {
+      window.clearTimeout(pdfToastTimerRef.current);
+    }
+    pdfToastTimerRef.current = window.setTimeout(() => {
+      setPdfToastMessage(null);
+      pdfToastTimerRef.current = null;
+    }, 4000);
   };
 
-  const handleOpenOfficialPrintFromSuccess = () => {
-    if (!publishedSuccessRecord) return;
-    const normNo = publishedSuccessRecord.noInvoice.trim().toLowerCase();
-    const syncedSnapshot =
-      invoices.find(
-        (inv) => inv.status === 'Terbit' && inv.noInvoice.trim().toLowerCase() === normNo
-      ) || publishedSuccessRecord;
+  const handleDownloadPublishedPdf = async () => {
+    if (!publishedSuccessRecord || isGeneratingPdf) return;
+    setPdfErrorMessage(null);
+    setIsGeneratingPdf(true);
+    try {
+      const normNo = publishedSuccessRecord.noInvoice.trim().toLowerCase();
+      const syncedSnapshot =
+        invoices.find(
+          (inv) => inv.status === 'Terbit' && inv.noInvoice.trim().toLowerCase() === normNo
+        ) || publishedSuccessRecord;
 
-    setPublishedSuccessRecord(null);
-    setOfficialPrintRecord(syncedSnapshot);
-    handleTriggerOfficialPrint(syncedSnapshot);
-  };
-
-  const handleCloseOfficialPrintModal = () => {
-    printCleanupRef.current?.();
-    printCleanupRef.current = null;
-    setOfficialPrintRecord(null);
+      const sheetProps = buildPrintablePropsFromInvoiceRecord(syncedSnapshot, {
+        books,
+        completionDateOptions: { activity, logs, statusSelesai },
+        derivedPaymentStatus: 'Belum Dibayar',
+      });
+      await exportInvoiceToPdf(sheetProps);
+      showPdfSavedToast();
+    } catch (err) {
+      console.error('Gagal membuat PDF invoice:', err);
+      setPdfErrorMessage('Gagal membuat file PDF. Silakan coba lagi.');
+    } finally {
+      setIsGeneratingPdf(false);
+    }
   };
 
   // Terbitkan Invoice Resmi
@@ -1356,23 +1378,20 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
 
       {/* =========================================================================
           PRATINJAU DOKUMEN DRAF UKURAN A4 (DENGAN WATERMARK "DRAF / CONTOH")
-          Disembunyikan saat modal Invoice Resmi terbuka agar hanya snapshot resmi yang tercetak
           ========================================================================= */}
-      <div className={officialPrintRecord ? 'no-print print:hidden' : ''}>
-        <InvoicePrintableSheet
-          noInvoice={activeInvoiceNo}
-          tglInvoice={invoiceDate}
-          dueDate={dueDateStr}
-          dueDateDays={dueDateDays}
-          clientName={displayClientName}
-          clientAddress={recipientAddress}
-          statusLabel="Pratinjau Draf"
-          statusTone="amber"
-          isDraft={true}
-          rows={printableRows}
-          totalTagihan={totalTagihan}
-        />
-      </div>
+      <InvoicePrintableSheet
+        noInvoice={activeInvoiceNo}
+        tglInvoice={invoiceDate}
+        dueDate={dueDateStr}
+        dueDateDays={dueDateDays}
+        clientName={displayClientName}
+        clientAddress={recipientAddress}
+        statusLabel="Pratinjau Draf"
+        statusTone="amber"
+        isDraft={true}
+        rows={printableRows}
+        totalTagihan={totalTagihan}
+      />
 
       {/* =========================================================================
           DIALOG SUKSES SETELAH TERBITKAN INVOICE
@@ -1380,7 +1399,7 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
       {publishedSuccessRecord && (
         <div
           className="no-print print:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/55 backdrop-blur-xs"
-          onClick={() => setPublishedSuccessRecord(null)}
+          onClick={() => !isGeneratingPdf && setPublishedSuccessRecord(null)}
         >
           <div
             role="dialog"
@@ -1409,9 +1428,10 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
               </div>
               <button
                 type="button"
+                disabled={isGeneratingPdf}
                 onClick={() => setPublishedSuccessRecord(null)}
                 aria-label="Tutup dialog"
-                className="p-2 -mr-1 -mt-1 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                className="p-2 -mr-1 -mt-1 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1436,32 +1456,53 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
               </div>
             </div>
 
+            {pdfErrorMessage && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{pdfErrorMessage}</span>
+              </div>
+            )}
+
             <div className="space-y-2.5">
               <button
                 type="button"
-                onClick={handleOpenOfficialPrintFromSuccess}
-                className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-sm font-extrabold shadow-md flex items-center justify-center gap-2 transition-colors"
+                disabled={isGeneratingPdf}
+                onClick={() => {
+                  void handleDownloadPublishedPdf();
+                }}
+                className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:opacity-70 disabled:cursor-wait text-white text-sm font-extrabold shadow-md flex items-center justify-center gap-2 transition-colors"
               >
-                <Printer className="w-5 h-5" />
-                <span>Cetak / Simpan PDF</span>
+                {isGeneratingPdf ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <span>Membuat PDF...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-5 h-5" />
+                    <span>Unduh PDF</span>
+                  </>
+                )}
               </button>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
+                  disabled={isGeneratingPdf}
                   onClick={() => {
                     setPublishedSuccessRecord(null);
                     onGoToRiwayat?.();
                   }}
-                  className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                  className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <span>Lihat di Riwayat</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
+                  disabled={isGeneratingPdf}
                   onClick={() => setPublishedSuccessRecord(null)}
-                  className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                  className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>Tutup</span>
@@ -1472,55 +1513,15 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
         </div>
       )}
 
-      {/* =========================================================================
-          MODAL CETAK / SIMPAN PDF INVOICE RESMI (DARI SNAPSHOT, TANPA WATERMARK)
-          ========================================================================= */}
-      {officialPrintRecord && (
+      {/* Notifikasi Kecil PDF Tersimpan di Unduhan */}
+      {pdfToastMessage && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs overflow-y-auto p-3 sm:p-6 print:static print:inset-auto print:bg-white print:p-0"
-          onClick={handleCloseOfficialPrintModal}
+          role="status"
+          aria-live="polite"
+          className="no-print print:hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-full bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold shadow-xl flex items-center gap-2 whitespace-nowrap"
         >
-          <div
-            className="mx-auto max-w-4xl space-y-3 print:max-w-none print:space-y-0"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="no-print print:hidden bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:px-5 border border-slate-200 dark:border-slate-800 shadow-lg flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider block">
-                  Invoice Resmi (Snapshot Tersimpan)
-                </span>
-                <span className="text-sm font-extrabold text-slate-900 dark:text-white font-mono truncate block">
-                  {officialPrintRecord.noInvoice}
-                </span>
-              </div>
-              <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
-                <button
-                  type="button"
-                  onClick={() => handleTriggerOfficialPrint(officialPrintRecord)}
-                  className="flex-1 sm:flex-initial min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shadow-sm"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>Cetak / Simpan PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCloseOfficialPrintModal}
-                  className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center justify-center gap-1.5"
-                >
-                  <X className="w-4 h-4" />
-                  <span>Tutup</span>
-                </button>
-              </div>
-            </div>
-
-            <InvoicePrintableSheet
-              {...buildPrintablePropsFromInvoiceRecord(officialPrintRecord, {
-                books,
-                completionDateOptions: { activity, logs, statusSelesai },
-                derivedPaymentStatus: 'Belum Dibayar',
-              })}
-            />
-          </div>
+          <Check className="w-4 h-4 text-emerald-400 dark:text-white shrink-0" />
+          <span>{pdfToastMessage}</span>
         </div>
       )}
     </div>

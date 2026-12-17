@@ -10,12 +10,17 @@ export interface AppVersionEntry {
  * - "Besar:" menaikkan angka depan dan mereset angka belakang ke 0 (mis. 1.0 -> 2.0)
  * - "Kecil:" menaikkan angka belakang saja (mis. 1.0 -> 1.1 -> 1.2)
  */
-export const APP_VERSION = '6.2';
+export const APP_VERSION = '6.3';
 
 /**
  * Riwayat versi aplikasi (diurutkan dari terbaru ke terlama).
  */
 export const APP_VERSION_HISTORY: readonly AppVersionEntry[] = [
+  {
+    version: '6.3',
+    date: '16 Des 2026',
+    description: 'Ganti cetak ulang dengan tombol Unduh PDF langsung sisi klien (html2canvas + jsPDF) ukuran A4 tanpa dialog cetak, pemotongan halaman rapi antar baris buku dengan header tabel berulang & total sekali di akhir',
+  },
   {
     version: '6.2',
     date: '16 Des 2026',

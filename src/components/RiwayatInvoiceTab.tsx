@@ -18,6 +18,8 @@ import {
   Square,
   AlertTriangle,
   MoreVertical,
+  Download,
+  Loader2,
 } from 'lucide-react';
 import {
   ActivityEntry,
@@ -39,14 +41,15 @@ import {
   resolveSavedInvoiceNumber,
 } from '../utils/invoiceHistoryHelpers';
 import { computeSharedMonthlyMetrics } from '../utils/monthlyMetrics';
-import {
-  InvoicePrintableSheet,
+import type {
+  InvoicePrintableSheetProps,
   PrintableInvoiceRow,
 } from './InvoicePrintableSheet';
 import {
   buildPrintablePropsFromInvoiceRecord,
   triggerWindowPrintWithTitle,
 } from '../utils/invoicePrintHelpers';
+import { exportInvoiceToPdf } from '../utils/invoicePdfExporter';
 
 export interface UpdateInvoiceGroupPayload {
   group: InvoiceGroup;
@@ -137,10 +140,13 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
   const [copied, setCopied] = useState(false);
   const [isMissingDateExpanded, setIsMissingDateExpanded] = useState(false);
 
-  // Modal & action menu states
-  const [reprintGroup, setReprintGroup] = useState<InvoiceGroup | null>(null);
+  // Action menu & PDF download states
+  const [downloadingGroupKey, setDownloadingGroupKey] = useState<string | null>(null);
+  const [pdfToastMessage, setPdfToastMessage] = useState<string | null>(null);
+  const [pdfErrorMessage, setPdfErrorMessage] = useState<string | null>(null);
   const [openActionMenuKey, setOpenActionMenuKey] = useState<string | null>(null);
   const reprintCleanupRef = useRef<(() => void) | null>(null);
+  const pdfToastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const handleCloseMenu = () => setOpenActionMenuKey(null);
@@ -156,6 +162,9 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
       reprintCleanupRef.current?.();
       reprintCleanupRef.current = null;
+      if (pdfToastTimerRef.current !== null) {
+        window.clearTimeout(pdfToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -351,22 +360,32 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
     reprintCleanupRef.current = triggerWindowPrintWithTitle(null);
   };
 
-  const handlePrintGroupPdf = (group: InvoiceGroup) => {
+  const showPdfSavedToast = () => {
+    setPdfToastMessage('PDF tersimpan di Unduhan');
+    if (pdfToastTimerRef.current !== null) {
+      window.clearTimeout(pdfToastTimerRef.current);
+    }
+    pdfToastTimerRef.current = window.setTimeout(() => {
+      setPdfToastMessage(null);
+      pdfToastTimerRef.current = null;
+    }, 4000);
+  };
+
+  const handleDownloadGroupPdf = async (group: InvoiceGroup) => {
+    if (downloadingGroupKey) return;
     setOpenActionMenuKey(null);
-    setReprintGroup(group);
-    reprintCleanupRef.current?.();
-    reprintCleanupRef.current = triggerWindowPrintWithTitle(group.invoiceNo);
-  };
-
-  const handleTriggerReprintDialogPrint = (invoiceNo: string) => {
-    reprintCleanupRef.current?.();
-    reprintCleanupRef.current = triggerWindowPrintWithTitle(invoiceNo);
-  };
-
-  const handleCloseReprintModal = () => {
-    reprintCleanupRef.current?.();
-    reprintCleanupRef.current = null;
-    setReprintGroup(null);
+    setPdfErrorMessage(null);
+    setDownloadingGroupKey(group.groupKey);
+    try {
+      const sheetProps = buildReprintSheetProps(group);
+      await exportInvoiceToPdf(sheetProps);
+      showPdfSavedToast();
+    } catch (err) {
+      console.error('Gagal membuat PDF invoice:', err);
+      setPdfErrorMessage('Gagal membuat file PDF invoice. Silakan coba lagi.');
+    } finally {
+      setDownloadingGroupKey(null);
+    }
   };
 
   const handleCopyWhatsApp = () => {
@@ -667,7 +686,7 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
     }
   };
 
-  const buildReprintSheetProps = (group: InvoiceGroup) => {
+  const buildReprintSheetProps = (group: InvoiceGroup): InvoicePrintableSheetProps => {
     const rec = group.invoiceRecord;
     if (rec) {
       return buildPrintablePropsFromInvoiceRecord(rec, {
@@ -949,12 +968,24 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                                 <div className="relative flex flex-wrap items-center justify-center gap-1 min-w-[148px]">
                                   <button
                                     type="button"
-                                    onClick={() => handlePrintGroupPdf(group)}
-                                    title="Cetak atau simpan invoice sebagai PDF"
-                                    className="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
+                                    disabled={Boolean(downloadingGroupKey)}
+                                    onClick={() => {
+                                      void handleDownloadGroupPdf(group);
+                                    }}
+                                    title="Unduh invoice sebagai file PDF"
+                                    className="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 disabled:opacity-60 disabled:cursor-wait text-blue-700 dark:text-blue-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
                                   >
-                                    <Printer className="w-3 h-3" />
-                                    <span>Cetak / Simpan PDF</span>
+                                    {downloadingGroupKey === group.groupKey ? (
+                                      <>
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                        <span>Membuat PDF...</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Download className="w-3 h-3" />
+                                        <span>Unduh PDF</span>
+                                      </>
+                                    )}
                                   </button>
 
                                   <button
@@ -981,11 +1012,23 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                                     >
                                       <button
                                         type="button"
-                                        onClick={() => handlePrintGroupPdf(group)}
-                                        className="w-full px-3 py-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-700 dark:hover:text-blue-300 flex items-center gap-2 transition-colors"
+                                        disabled={Boolean(downloadingGroupKey)}
+                                        onClick={() => {
+                                          void handleDownloadGroupPdf(group);
+                                        }}
+                                        className="w-full px-3 py-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-700 dark:hover:text-blue-300 disabled:opacity-60 flex items-center gap-2 transition-colors"
                                       >
-                                        <Printer className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                                        <span>Cetak / Simpan PDF</span>
+                                        {downloadingGroupKey === group.groupKey ? (
+                                          <>
+                                            <Loader2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+                                            <span>Membuat PDF...</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                                            <span>Unduh PDF</span>
+                                          </>
+                                        )}
                                       </button>
                                       {!isVoidSection && onUpdateInvoiceGroup && (
                                         <button
@@ -1154,11 +1197,23 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                       <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
                         <button
                           type="button"
-                          onClick={() => handlePrintGroupPdf(group)}
-                          className="min-h-[44px] px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 text-xs font-bold inline-flex items-center gap-1.5"
+                          disabled={Boolean(downloadingGroupKey)}
+                          onClick={() => {
+                            void handleDownloadGroupPdf(group);
+                          }}
+                          className="min-h-[44px] px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 disabled:opacity-60 disabled:cursor-wait text-xs font-bold inline-flex items-center gap-1.5"
                         >
-                          <Printer className="w-4 h-4" />
-                          <span>Cetak / Simpan PDF</span>
+                          {downloadingGroupKey === group.groupKey ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              <span>Membuat PDF...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Download className="w-4 h-4" />
+                              <span>Unduh PDF</span>
+                            </>
+                          )}
                         </button>
                         {!isVoidSection && onUpdateInvoiceGroup && (
                           <button
@@ -1196,11 +1251,23 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                           >
                             <button
                               type="button"
-                              onClick={() => handlePrintGroupPdf(group)}
-                              className="w-full min-h-[44px] px-3.5 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-blue-50 dark:hover:bg-blue-950/50 flex items-center gap-2.5"
+                              disabled={Boolean(downloadingGroupKey)}
+                              onClick={() => {
+                                void handleDownloadGroupPdf(group);
+                              }}
+                              className="w-full min-h-[44px] px-3.5 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-blue-50 dark:hover:bg-blue-950/50 disabled:opacity-60 flex items-center gap-2.5"
                             >
-                              <Printer className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                              <span>Cetak / Simpan PDF</span>
+                              {downloadingGroupKey === group.groupKey ? (
+                                <>
+                                  <Loader2 className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+                                  <span>Membuat PDF...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Download className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                                  <span>Unduh PDF</span>
+                                </>
+                              )}
                             </button>
                             {!isVoidSection && onUpdateInvoiceGroup && (
                               <button
@@ -1529,12 +1596,25 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
         </div>
       )}
 
-      {/* 2. Konten Tabel Riwayat (disembunyikan saat modal Cetak Ulang aktif agar window.print() mencetak 1 invoice saja) */}
-      <div
-        className={`${
-          reprintGroup ? 'no-print print:hidden' : 'printable-report'
-        } bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-3xl p-4 sm:p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-8 print:shadow-none print:border-none print:rounded-none print:p-0 print:bg-white print:text-slate-900`}
-      >
+      {pdfErrorMessage && (
+        <div className="no-print print:hidden p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{pdfErrorMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPdfErrorMessage(null)}
+            aria-label="Tutup pesan error"
+            className="p-1 text-rose-600 dark:text-rose-300"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* 2. Konten Tabel Riwayat */}
+      <div className="printable-report bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-3xl p-4 sm:p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-8 print:shadow-none print:border-none print:rounded-none print:p-0 print:bg-white print:text-slate-900">
         <div className="hidden print:block pb-2 border-b border-slate-300">
           <h1 className="text-base font-extrabold text-slate-900">
             Data Riwayat Invoice Buku Selesai — {monthLabel}
@@ -1675,49 +1755,15 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
           )}
       </div>
 
-      {/* ==================== MODAL 1: CETAK ULANG INVOICE RESMI (SNAPSHOT) ==================== */}
-      {reprintGroup && (
+      {/* Notifikasi Kecil PDF Tersimpan di Unduhan */}
+      {pdfToastMessage && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs overflow-y-auto p-3 sm:p-6 print:static print:inset-auto print:bg-white print:p-0"
-          onClick={handleCloseReprintModal}
+          role="status"
+          aria-live="polite"
+          className="no-print print:hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-full bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold shadow-xl flex items-center gap-2 whitespace-nowrap"
         >
-          <div
-            className="mx-auto max-w-4xl space-y-3 print:max-w-none print:space-y-0"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="no-print print:hidden bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:px-5 border border-slate-200 dark:border-slate-800 shadow-lg flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider block">
-                  {reprintGroup.status === 'Batal'
-                    ? 'Cetak Invoice Dibatalkan (Snapshot)'
-                    : 'Cetak Ulang Invoice Resmi (Snapshot)'}
-                </span>
-                <span className="text-sm font-extrabold text-slate-900 dark:text-white font-mono truncate block">
-                  {reprintGroup.invoiceNo}
-                </span>
-              </div>
-              <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
-                <button
-                  type="button"
-                  onClick={() => handleTriggerReprintDialogPrint(reprintGroup.invoiceNo)}
-                  className="flex-1 sm:flex-initial min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shadow-sm"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>Cetak / Simpan PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCloseReprintModal}
-                  className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center justify-center gap-1.5"
-                >
-                  <X className="w-4 h-4" />
-                  <span>Tutup</span>
-                </button>
-              </div>
-            </div>
-
-            <InvoicePrintableSheet {...buildReprintSheetProps(reprintGroup)} />
-          </div>
+          <Check className="w-4 h-4 text-emerald-400 dark:text-white shrink-0" />
+          <span>{pdfToastMessage}</span>
         </div>
       )}
 
