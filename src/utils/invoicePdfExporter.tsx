@@ -16,7 +16,7 @@ const MARGIN_Y_PX = 45; // ~12mm
 const MARGIN_X_PX = 53; // ~14mm
 const SAFE_USABLE_HEIGHT_PX = A4_HEIGHT_PX - MARGIN_Y_PX * 2 - 10; // 1023px (sisakan buffer aman 10px)
 
-const COLOR_PROPS_TO_NORMALIZE = [
+const EXPLICIT_COLOR_PROPS = [
   'color',
   'background-color',
   'border-top-color',
@@ -25,11 +25,25 @@ const COLOR_PROPS_TO_NORMALIZE = [
   'border-left-color',
   'outline-color',
   'text-decoration-color',
+  '-webkit-text-stroke-color',
+  '-webkit-text-fill-color',
   'column-rule-color',
   'caret-color',
+  'accent-color',
   'fill',
   'stroke',
+  'stop-color',
+  'flood-color',
+  'lighting-color',
 ] as const;
+
+const SHADOW_OR_EFFECT_PROPS = new Set([
+  'background-image',
+  'box-shadow',
+  'text-shadow',
+  'filter',
+  'backdrop-filter',
+]);
 
 const UNSUPPORTED_COLOR_FN_RE = /\b(?:oklch|oklab|color-mix|color)\(/i;
 
@@ -51,8 +65,11 @@ function createColorNormalizer() {
     if (!ctx) return '#0f172a';
     try {
       ctx.clearRect(0, 0, 1, 1);
-      ctx.fillStyle = 'rgba(0, 0, 0, 0)';
+      ctx.fillStyle = '#010203';
       ctx.fillStyle = trimmed;
+      if (ctx.fillStyle === '#010203' && trimmed.toLowerCase() !== '#010203' && trimmed !== 'rgb(1, 2, 3)') {
+        return 'rgba(0, 0, 0, 0)';
+      }
       ctx.fillRect(0, 0, 1, 1);
       const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
       const normalized =
@@ -69,15 +86,78 @@ function createColorNormalizer() {
   };
 }
 
+function replaceUnsupportedColorFunctions(
+  input: string,
+  normalizeColor: (raw: string) => string,
+  skipIfContainsVar = false
+): string {
+  if (!UNSUPPORTED_COLOR_FN_RE.test(input)) return input;
+
+  const fnStartRe = /\b(?:oklch|oklab|color-mix|color)\(/gi;
+  let result = '';
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = fnStartRe.exec(input)) !== null) {
+    const start = match.index;
+    const openParenIdx = start + match[0].length - 1;
+    let depth = 1;
+    let end = openParenIdx + 1;
+
+    while (end < input.length && depth > 0) {
+      const ch = input[end];
+      if (ch === '(') depth += 1;
+      else if (ch === ')') depth -= 1;
+      end += 1;
+    }
+
+    if (depth !== 0) {
+      continue;
+    }
+
+    const fnExpr = input.slice(start, end);
+    result += input.slice(lastIndex, start);
+
+    if (skipIfContainsVar && /\bvar\(/i.test(fnExpr)) {
+      result += fnExpr;
+    } else {
+      result += normalizeColor(fnExpr);
+    }
+
+    lastIndex = end;
+    fnStartRe.lastIndex = end;
+  }
+
+  result += input.slice(lastIndex);
+  return result;
+}
+
 /**
- * Tailwind v4 menghasilkan fungsi warna oklch/oklab/color-mix pada computed style.
- * html2canvas 1.4.1 belum mendukung oklch/oklab, sehingga warna pada DOM hasil clone
+ * Tailwind v4 menghasilkan fungsi warna oklch/oklab/color-mix pada stylesheet & computed style
+ * (termasuk properti terwariskan seperti -webkit-text-stroke-color pada SVG).
+ * html2canvas 1.4.1 belum mendukung oklch/oklab, sehingga warna pada DOM & stylesheet clone
  * dikonversi ke rgb/rgba standar terlebih dahulu.
  */
 function sanitizeClonedDocumentForHtml2Canvas(
   clonedDoc: Document,
   clonedElement: HTMLElement
 ): void {
+  const normalizeColor = createColorNormalizer();
+
+  // 1. Konversi literal oklch/oklab/color-mix tanpa var() di <style> clone (mis. token :root Tailwind v4)
+  const styleElements = Array.from(clonedDoc.querySelectorAll('style'));
+  for (const styleEl of styleElements) {
+    const cssText = styleEl.textContent;
+    if (cssText && UNSUPPORTED_COLOR_FN_RE.test(cssText)) {
+      styleEl.textContent = replaceUnsupportedColorFunctions(cssText, normalizeColor, true);
+    }
+  }
+
+  // 2. Pastikan probe <img> internal html2canvas tidak di-block oleh Tailwind preflight (img { display: block })
+  const imgFixStyle = clonedDoc.createElement('style');
+  imgFixStyle.textContent = 'body > div > img[src^="data:image/gif"] { display: inline !important; }';
+  clonedDoc.head.appendChild(imgFixStyle);
+
   clonedDoc.documentElement.classList.remove('dark');
   clonedDoc.documentElement.style.setProperty('background-color', '#ffffff', 'important');
   clonedDoc.documentElement.style.setProperty('background-image', 'none', 'important');
@@ -89,38 +169,56 @@ function sanitizeClonedDocumentForHtml2Canvas(
   clonedDoc.body.style.setProperty('color', '#0f172a', 'important');
 
   const view = clonedDoc.defaultView || window;
-  const normalizeColor = createColorNormalizer();
+  const seen = new Set<Element>();
+  const candidates: Element[] = [];
+  const pushUnique = (el: Element | null) => {
+    if (el && !seen.has(el)) {
+      seen.add(el);
+      candidates.push(el);
+    }
+  };
 
-  const elements: Element[] = [
-    clonedElement,
-    ...Array.from(clonedElement.querySelectorAll('*')),
-  ];
+  pushUnique(clonedDoc.documentElement);
+  pushUnique(clonedDoc.body);
+  pushUnique(clonedElement.parentElement);
+  pushUnique(clonedElement);
+  for (const descendant of Array.from(clonedElement.querySelectorAll('*'))) {
+    pushUnique(descendant);
+  }
 
-  for (const el of elements) {
+  for (const el of candidates) {
     const cs = view.getComputedStyle(el);
     const styleTarget = (el as HTMLElement | SVGElement).style;
     if (!styleTarget) continue;
 
-    for (const prop of COLOR_PROPS_TO_NORMALIZE) {
+    const patches: Array<[string, string]> = [];
+    const seenProps = new Set<string>();
+
+    // Pastikan seluruh properti warna eksplisit (termasuk vendor-prefixed seperti -webkit-text-stroke-color) dinormalisasi
+    for (const prop of EXPLICIT_COLOR_PROPS) {
       const val = cs.getPropertyValue(prop);
       if (val && UNSUPPORTED_COLOR_FN_RE.test(val)) {
-        styleTarget.setProperty(prop, normalizeColor(val), 'important');
+        patches.push([prop, normalizeColor(val)]);
+        seenProps.add(prop);
       }
     }
 
-    const bgImage = cs.getPropertyValue('background-image');
-    if (bgImage && bgImage !== 'none' && UNSUPPORTED_COLOR_FN_RE.test(bgImage)) {
-      styleTarget.setProperty('background-image', 'none', 'important');
+    // Sapu juga seluruh properti CSS non-custom lain pada elemen bila masih mengandung oklch/oklab/color-mix
+    for (let i = 0; i < cs.length; i += 1) {
+      const prop = cs[i];
+      if (!prop || prop.startsWith('--') || seenProps.has(prop)) continue;
+      const val = cs.getPropertyValue(prop);
+      if (!val || !UNSUPPORTED_COLOR_FN_RE.test(val)) continue;
+
+      if (SHADOW_OR_EFFECT_PROPS.has(prop)) {
+        patches.push([prop, 'none']);
+      } else {
+        patches.push([prop, replaceUnsupportedColorFunctions(val, normalizeColor, false)]);
+      }
     }
 
-    const boxShadow = cs.getPropertyValue('box-shadow');
-    if (boxShadow && boxShadow !== 'none' && UNSUPPORTED_COLOR_FN_RE.test(boxShadow)) {
-      styleTarget.setProperty('box-shadow', 'none', 'important');
-    }
-
-    const textShadow = cs.getPropertyValue('text-shadow');
-    if (textShadow && textShadow !== 'none' && UNSUPPORTED_COLOR_FN_RE.test(textShadow)) {
-      styleTarget.setProperty('text-shadow', 'none', 'important');
+    for (const [prop, value] of patches) {
+      styleTarget.setProperty(prop, value, 'important');
     }
   }
 }
@@ -325,6 +423,15 @@ export async function exportInvoiceToPdf(
   host.style.opacity = '1';
   document.body.appendChild(host);
 
+  // html2canvas FontMetrics menghitung baseline dengan menyisipkan <img> 1x1 ke document.body.
+  // Tailwind CSS v4 preflight mengatur `img { display: block }`, yang membuat <img> turun ke baris baru
+  // dan menggeser seluruh teks ke bawah terhadap background/badge. Pulihkan `display: inline` khusus probe gif.
+  const fontMetricsFixStyle = document.createElement('style');
+  fontMetricsFixStyle.setAttribute('data-html2canvas-metrics-fix', 'true');
+  fontMetricsFixStyle.textContent =
+    'body > div > img[src^="data:image/gif"] { display: inline !important; }';
+  document.head.appendChild(fontMetricsFixStyle);
+
   const root = createRoot(host);
 
   try {
@@ -448,6 +555,9 @@ export async function exportInvoiceToPdf(
     pdf.save(fileName);
     return fileName;
   } finally {
+    if (fontMetricsFixStyle.parentNode) {
+      fontMetricsFixStyle.parentNode.removeChild(fontMetricsFixStyle);
+    }
     try {
       root.unmount();
     } catch {

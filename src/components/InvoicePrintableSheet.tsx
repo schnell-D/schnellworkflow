@@ -162,7 +162,7 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
                   isDesktop ? 'justify-end' : 'sm:justify-end print:justify-end'
                 }`}
               >
-                <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${statusPillClass}`}>
+                <span className={`inline-block leading-tight px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${statusPillClass}`}>
                   {statusLabel}
                 </span>
               </div>
@@ -239,7 +239,7 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-2 text-center">
-                      <span className="font-semibold text-slate-800 px-2 py-0.5 bg-slate-100 rounded text-[11px]">
+                      <span className="inline-block leading-tight font-semibold text-slate-800 px-2 py-0.5 bg-slate-100 rounded text-[11px]">
                         {row.paket}
                       </span>
                     </td>
@@ -260,7 +260,7 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
                       </td>
                       <td colSpan={5} className="py-1.5 px-3">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[9px] font-extrabold uppercase tracking-wider text-rose-800 bg-rose-200/90 px-1.5 py-0.5 rounded">
+                          <span className="inline-block leading-tight text-[9px] font-extrabold uppercase tracking-wider text-rose-800 bg-rose-200/90 px-1.5 py-0.5 rounded">
                             Biaya Revisi Tambahan
                           </span>
                           <span className="text-[10px] text-slate-700 font-medium">
@@ -284,7 +284,7 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
                       </td>
                       <td colSpan={5} className="py-1.5 px-3">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[9px] font-extrabold uppercase tracking-wider text-amber-800 bg-amber-200/90 px-1.5 py-0.5 rounded">
+                          <span className="inline-block leading-tight text-[9px] font-extrabold uppercase tracking-wider text-amber-800 bg-amber-200/90 px-1.5 py-0.5 rounded">
                             Tambahan Biaya
                           </span>
                           <span className="text-[10px] text-slate-700 font-medium">
@@ -356,7 +356,7 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
                     <span>Bank Transfer: BCA</span>
                   </span>
                   <mark
-                    className={`px-2.5 py-0.5 rounded-md bg-amber-200/95 text-amber-950 font-mono font-black tracking-wider border border-amber-300 shadow-2xs ${
+                    className={`inline-block leading-tight px-2.5 py-0.5 rounded-md bg-amber-200/95 text-amber-950 font-mono font-black tracking-wider border border-amber-300 shadow-2xs ${
                       isDesktop ? 'text-sm' : 'text-xs sm:text-sm print:text-sm'
                     }`}
                   >
