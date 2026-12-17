@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Printer,
   Check,
@@ -15,6 +15,7 @@ import {
   Send,
   RotateCcw,
   ArrowRight,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   ActivityEntry,
@@ -54,6 +55,10 @@ import {
   InvoicePrintableSheet,
   PrintableInvoiceRow,
 } from './InvoicePrintableSheet';
+import {
+  buildPrintablePropsFromInvoiceRecord,
+  triggerWindowPrintWithTitle,
+} from '../utils/invoicePrintHelpers';
 
 export interface BookExtraFee {
   id: string;
@@ -228,10 +233,19 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
   >({});
 
   const [isPublishingInvoice, setIsPublishingInvoice] = useState(false);
-  const [publishedNoticeNo, setPublishedNoticeNo] = useState<string | null>(null);
+  const [publishedSuccessRecord, setPublishedSuccessRecord] = useState<InvoiceRecord | null>(null);
+  const [officialPrintRecord, setOfficialPrintRecord] = useState<InvoiceRecord | null>(null);
+  const printCleanupRef = useRef<(() => void) | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [dismissedTariffWarnings, setDismissedTariffWarnings] = useState<Record<string, boolean>>({});
   const [updatingTariffItemKey, setUpdatingTariffItemKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      printCleanupRef.current?.();
+      printCleanupRef.current = null;
+    };
+  }, []);
 
   // Filter & Pencarian Item
   const [bookSearchQuery, setBookSearchQuery] = useState('');
@@ -461,17 +475,32 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
 
   // Pratinjau Cetak Draf (TIDAK menyimpan apa pun, TIDAK memajukan nomor urut, TIDAK mengubah status buku)
   const handlePrintDraft = () => {
-    const isDarkActive = document.documentElement.classList.contains('dark');
-    if (isDarkActive) {
-      document.documentElement.classList.remove('dark');
-    }
+    printCleanupRef.current?.();
+    printCleanupRef.current = triggerWindowPrintWithTitle(null);
+  };
 
-    setTimeout(() => {
-      window.print();
-      if (isDarkActive) {
-        document.documentElement.classList.add('dark');
-      }
-    }, 80);
+  const handleTriggerOfficialPrint = (record: InvoiceRecord) => {
+    printCleanupRef.current?.();
+    printCleanupRef.current = triggerWindowPrintWithTitle(record.noInvoice);
+  };
+
+  const handleOpenOfficialPrintFromSuccess = () => {
+    if (!publishedSuccessRecord) return;
+    const normNo = publishedSuccessRecord.noInvoice.trim().toLowerCase();
+    const syncedSnapshot =
+      invoices.find(
+        (inv) => inv.status === 'Terbit' && inv.noInvoice.trim().toLowerCase() === normNo
+      ) || publishedSuccessRecord;
+
+    setPublishedSuccessRecord(null);
+    setOfficialPrintRecord(syncedSnapshot);
+    handleTriggerOfficialPrint(syncedSnapshot);
+  };
+
+  const handleCloseOfficialPrintModal = () => {
+    printCleanupRef.current?.();
+    printCleanupRef.current = null;
+    setOfficialPrintRecord(null);
   };
 
   // Terbitkan Invoice Resmi
@@ -595,31 +624,33 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
       }
     });
 
+    const publishedSnapshotPayload: Omit<InvoiceRecord, 'id' | 'createdAt' | 'updatedAt'> = {
+      noInvoice: activeInvoiceNo,
+      tglInvoice: invoiceDate,
+      dueDateDays,
+      dueDate: dueDateStr,
+      clientName: displayClientName,
+      clientAddress: recipientAddress.trim() || null,
+      defaultTask,
+      items: invoiceItems,
+      subtotalJasa: subtotalJasaMurni,
+      totalBiayaRevisi: totalRevisionFees,
+      totalExtra: totalExtraAll,
+      totalTagihan,
+      status: 'Terbit',
+      tglKirim: null,
+    };
+
     const usedSequentialNo = parseSequentialInvoiceSuffix(activeInvoiceNo);
     const ok = await onPublishInvoice({
-      invoice: {
-        noInvoice: activeInvoiceNo,
-        tglInvoice: invoiceDate,
-        dueDateDays,
-        dueDate: dueDateStr,
-        clientName: displayClientName,
-        clientAddress: recipientAddress.trim() || null,
-        defaultTask,
-        items: invoiceItems,
-        subtotalJasa: subtotalJasaMurni,
-        totalBiayaRevisi: totalRevisionFees,
-        totalExtra: totalExtraAll,
-        totalTagihan,
-        status: 'Terbit',
-        tglKirim: null,
-      },
+      invoice: publishedSnapshotPayload,
       bookUpdates: Array.from(bookUpdatesMap.values()),
       usedSequentialNo,
     });
 
     setIsPublishingInvoice(false);
     if (ok) {
-      setPublishedNoticeNo(activeInvoiceNo);
+      setPublishedSuccessRecord(publishedSnapshotPayload);
       setIsManualInvoiceNo(false);
       setSelectedItemKeys([]);
       setItemExtras({});
@@ -722,7 +753,7 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
             <button
               type="button"
               onClick={handlePrintDraft}
-              className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition-all flex items-center gap-2"
+              className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition-all flex items-center gap-2"
             >
               <Printer className="w-4 h-4" />
               <span>Cetak Draf</span>
@@ -740,7 +771,7 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
                 onClick={() => {
                   void handlePublishOfficialInvoice();
                 }}
-                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition-colors flex items-center gap-1.5 shadow-sm"
+                className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition-colors flex items-center gap-1.5 shadow-sm"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>{isPublishingInvoice ? 'Menerbitkan...' : 'Terbitkan Invoice'}</span>
@@ -748,41 +779,6 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
             )}
           </div>
         </div>
-
-        {/* Banner Sukses Terbit */}
-        {publishedNoticeNo && (
-          <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200 font-semibold">
-              <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>
-                Invoice resmi <strong className="font-mono">{publishedNoticeNo}</strong> berhasil diterbitkan dan dicatat di Riwayat Invoice.
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {onGoToRiwayat && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPublishedNoticeNo(null);
-                    onGoToRiwayat();
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1"
-                >
-                  <span>Lihat Riwayat</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setPublishedNoticeNo(null)}
-                className="p-1 text-emerald-700 dark:text-emerald-300"
-                aria-label="Tutup pemberitahuan"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Banner Error Validasi / Duplikat */}
         {publishError && (
@@ -1360,20 +1356,173 @@ export const InvoiceTab: React.FC<InvoiceTabProps> = ({
 
       {/* =========================================================================
           PRATINJAU DOKUMEN DRAF UKURAN A4 (DENGAN WATERMARK "DRAF / CONTOH")
+          Disembunyikan saat modal Invoice Resmi terbuka agar hanya snapshot resmi yang tercetak
           ========================================================================= */}
-      <InvoicePrintableSheet
-        noInvoice={activeInvoiceNo}
-        tglInvoice={invoiceDate}
-        dueDate={dueDateStr}
-        dueDateDays={dueDateDays}
-        clientName={displayClientName}
-        clientAddress={recipientAddress}
-        statusLabel="Pratinjau Draf"
-        statusTone="amber"
-        isDraft={true}
-        rows={printableRows}
-        totalTagihan={totalTagihan}
-      />
+      <div className={officialPrintRecord ? 'no-print print:hidden' : ''}>
+        <InvoicePrintableSheet
+          noInvoice={activeInvoiceNo}
+          tglInvoice={invoiceDate}
+          dueDate={dueDateStr}
+          dueDateDays={dueDateDays}
+          clientName={displayClientName}
+          clientAddress={recipientAddress}
+          statusLabel="Pratinjau Draf"
+          statusTone="amber"
+          isDraft={true}
+          rows={printableRows}
+          totalTagihan={totalTagihan}
+        />
+      </div>
+
+      {/* =========================================================================
+          DIALOG SUKSES SETELAH TERBITKAN INVOICE
+          ========================================================================= */}
+      {publishedSuccessRecord && (
+        <div
+          className="no-print print:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/55 backdrop-blur-xs"
+          onClick={() => setPublishedSuccessRecord(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="invoice-publish-success-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 sm:p-6 space-y-5 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 block">
+                  Invoice Resmi Terbit
+                </span>
+                <h3
+                  id="invoice-publish-success-title"
+                  className="text-base font-extrabold text-slate-900 dark:text-white mt-0.5"
+                >
+                  Invoice Berhasil Diterbitkan
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Snapshot data invoice telah disimpan di Riwayat Invoice.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPublishedSuccessRecord(null)}
+                aria-label="Tutup dialog"
+                className="p-2 -mr-1 -mt-1 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                  Nomor Invoice
+                </span>
+                <span className="font-mono text-sm font-black text-slate-900 dark:text-white truncate block mt-0.5">
+                  {publishedSuccessRecord.noInvoice}
+                </span>
+              </div>
+              <div className="text-right shrink-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                  Total ({publishedSuccessRecord.items.length} item)
+                </span>
+                <span className="text-sm font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums block mt-0.5">
+                  {formatRupiah(publishedSuccessRecord.totalTagihan)}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={handleOpenOfficialPrintFromSuccess}
+                className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-sm font-extrabold shadow-md flex items-center justify-center gap-2 transition-colors"
+              >
+                <Printer className="w-5 h-5" />
+                <span>Cetak / Simpan PDF</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPublishedSuccessRecord(null);
+                    onGoToRiwayat?.();
+                  }}
+                  className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <span>Lihat di Riwayat</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPublishedSuccessRecord(null)}
+                  className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Tutup</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          MODAL CETAK / SIMPAN PDF INVOICE RESMI (DARI SNAPSHOT, TANPA WATERMARK)
+          ========================================================================= */}
+      {officialPrintRecord && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs overflow-y-auto p-3 sm:p-6 print:static print:inset-auto print:bg-white print:p-0"
+          onClick={handleCloseOfficialPrintModal}
+        >
+          <div
+            className="mx-auto max-w-4xl space-y-3 print:max-w-none print:space-y-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="no-print print:hidden bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:px-5 border border-slate-200 dark:border-slate-800 shadow-lg flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider block">
+                  Invoice Resmi (Snapshot Tersimpan)
+                </span>
+                <span className="text-sm font-extrabold text-slate-900 dark:text-white font-mono truncate block">
+                  {officialPrintRecord.noInvoice}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
+                <button
+                  type="button"
+                  onClick={() => handleTriggerOfficialPrint(officialPrintRecord)}
+                  className="flex-1 sm:flex-initial min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Cetak / Simpan PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCloseOfficialPrintModal}
+                  className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                >
+                  <X className="w-4 h-4" />
+                  <span>Tutup</span>
+                </button>
+              </div>
+            </div>
+
+            <InvoicePrintableSheet
+              {...buildPrintablePropsFromInvoiceRecord(officialPrintRecord, {
+                books,
+                completionDateOptions: { activity, logs, statusSelesai },
+                derivedPaymentStatus: 'Belum Dibayar',
+              })}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

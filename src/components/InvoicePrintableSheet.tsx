@@ -28,7 +28,7 @@ export interface PrintableInvoiceRow {
   extraLines?: PrintableInvoiceExtraLine[];
 }
 
-interface InvoicePrintableSheetProps {
+export interface InvoicePrintableSheetProps {
   noInvoice: string;
   tglInvoice: string;
   dueDate: string;
@@ -38,6 +38,7 @@ interface InvoicePrintableSheetProps {
   statusLabel?: string;
   statusTone?: 'amber' | 'emerald' | 'slate';
   isDraft: boolean;
+  watermarkText?: string | null;
   rows: PrintableInvoiceRow[];
   totalTagihan: number;
 }
@@ -52,6 +53,7 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
   statusLabel = 'Menunggu Pembayaran',
   statusTone = 'amber',
   isDraft,
+  watermarkText,
   rows,
   totalTagihan,
 }) => {
@@ -62,16 +64,19 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
       ? 'bg-slate-200 text-slate-700'
       : 'bg-amber-100 text-amber-800';
 
+  const resolvedWatermark =
+    watermarkText !== undefined ? watermarkText : isDraft ? 'DRAF / CONTOH' : null;
+
   return (
-    <div className="printable-report relative overflow-hidden bg-white text-slate-900 rounded-3xl p-6 sm:p-10 shadow-lg border border-slate-200 dark:border-slate-800 mx-auto max-w-4xl font-sans print:shadow-none print:border-none print:rounded-none print:p-0 print:m-0 print:bg-white print:text-slate-900">
-      {isDraft && (
+    <div className="printable-report relative overflow-hidden bg-white text-slate-900 rounded-3xl p-5 sm:p-10 shadow-lg border border-slate-200 dark:border-slate-800 mx-auto max-w-4xl font-sans print:w-[210mm] print:min-w-[210mm] print:max-w-[210mm] print:shadow-none print:border-none print:rounded-none print:p-0 print:m-0 print:bg-white print:text-slate-900">
+      {resolvedWatermark && (
         <div className="draft-watermark-overlay" aria-hidden="true">
-          <span className="draft-watermark-text">DRAF / CONTOH</span>
+          <span className="draft-watermark-text">{resolvedWatermark}</span>
         </div>
       )}
 
       {/* KOPSURAT: FAKTUR INVOICE */}
-      <div className="relative z-10 border-b-2 border-slate-900 pb-5 mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div className="relative z-10 border-b-2 border-slate-900 pb-5 mb-6 flex flex-col sm:flex-row print:flex-row sm:items-end print:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-black tracking-tight text-slate-900 uppercase">
             FAKTUR INVOICE
@@ -83,7 +88,7 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
           )}
         </div>
 
-        <div className="text-left sm:text-right">
+        <div className="text-left sm:text-right print:text-right">
           <p className="text-xs font-mono font-bold text-slate-900">
             No: {noInvoice || '-'}
           </p>
@@ -94,7 +99,7 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
       </div>
 
       {/* DITAGIHKAN KEPADA + ALAMAT KANTOR */}
-      <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6 bg-slate-50 p-4 rounded-xl border border-slate-200">
+      <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-4 mb-6 bg-slate-50 p-4 rounded-xl border border-slate-200">
         <div>
           <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
             DITAGIHKAN KEPADA:
@@ -113,11 +118,11 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
           )}
         </div>
 
-        <div className="sm:text-right">
+        <div className="sm:text-right print:text-right">
           <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
             STATUS &amp; JATUH TEMPO:
           </span>
-          <div className="mt-1 flex items-center sm:justify-end gap-2">
+          <div className="mt-1 flex items-center sm:justify-end print:justify-end gap-2">
             <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${statusPillClass}`}>
               {statusLabel}
             </span>
@@ -132,8 +137,8 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
       </div>
 
       {/* TABEL RINCIAN INVOICE */}
-      <div className="relative z-10 mb-0">
-        <table className="w-full text-left text-xs border-collapse">
+      <div className="relative z-10 mb-0 overflow-x-auto print:overflow-visible">
+        <table className="w-full min-w-[600px] print:min-w-0 text-left text-xs border-collapse">
           <thead>
             <tr className="border-b-2 border-slate-900 bg-slate-100 text-[11px] font-bold text-slate-700">
               <th className="py-2.5 px-2 text-center w-8">No.</th>
@@ -145,112 +150,115 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
               <th className="py-2.5 px-3 text-right whitespace-nowrap">Nilai Jasa</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-200">
-            {rows.length === 0 ? (
+          {rows.length === 0 ? (
+            <tbody>
               <tr>
                 <td colSpan={7} className="py-8 px-4 text-center text-xs text-slate-400">
                   Belum ada item buku yang dipilih untuk invoice ini.
                 </td>
               </tr>
-            ) : (
-              rows.map((row, idx) => (
-                <React.Fragment key={row.rowKey}>
-                  <tr className="hover:bg-slate-50/50 align-top print-avoid-break">
-                    <td className="py-3 px-2 text-center font-bold text-slate-600">
-                      {idx + 1}
-                    </td>
-                    <td className="py-3 px-2 text-center font-bold text-blue-700">
-                      {row.task}
-                    </td>
-                    <td className="py-3 px-2 text-center text-slate-600 whitespace-nowrap">
-                      {formatDateIndo(row.tglSelesai)}
-                    </td>
-                    <td className="py-3 px-3">
-                      <div className="font-extrabold text-slate-900 text-sm leading-snug">
-                        {row.judul}
+            </tbody>
+          ) : (
+            rows.map((row, idx) => (
+              <tbody
+                key={row.rowKey}
+                className="divide-y divide-slate-200 border-b border-slate-200 print-avoid-break"
+              >
+                <tr className="hover:bg-slate-50/50 align-top print-avoid-break">
+                  <td className="py-3 px-2 text-center font-bold text-slate-600">
+                    {idx + 1}
+                  </td>
+                  <td className="py-3 px-2 text-center font-bold text-blue-700">
+                    {row.task}
+                  </td>
+                  <td className="py-3 px-2 text-center text-slate-600 whitespace-nowrap">
+                    {formatDateIndo(row.tglSelesai)}
+                  </td>
+                  <td className="py-3 px-3 whitespace-normal break-words">
+                    <div className="font-extrabold text-slate-900 text-sm leading-snug">
+                      {row.judul}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {row.penulis}
+                    </div>
+                    {row.isTagihanTambahan && row.keteranganTambahan && (
+                      <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 text-[10px] font-bold">
+                        Tagihan tambahan: {row.keteranganTambahan}
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
-                        {row.penulis}
+                    )}
+                  </td>
+                  <td className="py-3 px-2 text-center">
+                    <span className="font-semibold text-slate-800 px-2 py-0.5 bg-slate-100 rounded text-[11px]">
+                      {row.paket}
+                    </span>
+                  </td>
+                  <td className="py-3 px-2 text-right tabular-nums text-slate-800 font-semibold whitespace-nowrap">
+                    {row.halaman} hlm.
+                  </td>
+                  <td className="py-3 px-3 text-right tabular-nums whitespace-nowrap">
+                    <span className="font-extrabold text-slate-900 text-sm block">
+                      {formatRupiah(row.nilaiJasa)}
+                    </span>
+                  </td>
+                </tr>
+
+                {row.revisionLine && row.revisionLine.fee > 0 && (
+                  <tr className="bg-rose-50/70 border-t border-dashed border-rose-200/90 text-slate-700 print-avoid-break">
+                    <td className="py-1.5 px-2 text-center text-rose-500 font-mono text-[10px]">
+                      ↳
+                    </td>
+                    <td colSpan={5} className="py-1.5 px-3">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[9px] font-extrabold uppercase tracking-wider text-rose-800 bg-rose-200/90 px-1.5 py-0.5 rounded">
+                          Biaya Revisi Tambahan
+                        </span>
+                        <span className="text-[10px] text-slate-700 font-medium">
+                          {row.revisionLine.description}
+                        </span>
                       </div>
-                      {row.isTagihanTambahan && row.keteranganTambahan && (
-                        <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 text-[10px] font-bold">
-                          Tagihan tambahan: {row.keteranganTambahan}
-                        </div>
-                      )}
                     </td>
-                    <td className="py-3 px-2 text-center">
-                      <span className="font-semibold text-slate-800 px-2 py-0.5 bg-slate-100 rounded text-[11px]">
-                        {row.paket}
-                      </span>
-                    </td>
-                    <td className="py-3 px-2 text-right tabular-nums text-slate-800 font-semibold whitespace-nowrap">
-                      {row.halaman} hlm.
-                    </td>
-                    <td className="py-3 px-3 text-right tabular-nums whitespace-nowrap">
-                      <span className="font-extrabold text-slate-900 text-sm block">
-                        {formatRupiah(row.nilaiJasa)}
-                      </span>
+                    <td className="py-1.5 px-3 text-right tabular-nums font-bold text-rose-900 text-xs whitespace-nowrap">
+                      +{formatRupiah(row.revisionLine.fee)}
                     </td>
                   </tr>
+                )}
 
-                  {row.revisionLine && row.revisionLine.fee > 0 && (
-                    <tr className="bg-rose-50/70 border-t border-dashed border-rose-200/90 text-slate-700 print-avoid-break">
-                      <td className="py-1.5 px-2 text-center text-rose-500 font-mono text-[10px]">
-                        ↳
-                      </td>
-                      <td colSpan={5} className="py-1.5 px-3">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[9px] font-extrabold uppercase tracking-wider text-rose-800 bg-rose-200/90 px-1.5 py-0.5 rounded">
-                            Biaya Revisi Tambahan
-                          </span>
-                          <span className="text-[10px] text-slate-700 font-medium">
-                            {row.revisionLine.description}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="py-1.5 px-3 text-right tabular-nums font-bold text-rose-900 text-xs whitespace-nowrap">
-                        +{formatRupiah(row.revisionLine.fee)}
-                      </td>
-                    </tr>
-                  )}
-
-                  {row.extraLines?.map((extra) => (
-                    <tr
-                      key={extra.id}
-                      className="bg-amber-50/70 border-t border-dashed border-amber-200/90 text-slate-700 print-avoid-break"
-                    >
-                      <td className="py-1.5 px-2 text-center text-amber-500 font-mono text-[10px]">
-                        ↳
-                      </td>
-                      <td colSpan={5} className="py-1.5 px-3">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[9px] font-extrabold uppercase tracking-wider text-amber-800 bg-amber-200/90 px-1.5 py-0.5 rounded">
-                            Tambahan Biaya
-                          </span>
-                          <span className="text-[10px] text-slate-700 font-medium">
-                            {extra.keterangan}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="py-1.5 px-3 text-right tabular-nums font-bold text-amber-900 text-xs whitespace-nowrap">
-                        +{formatRupiah(extra.nominal)}
-                      </td>
-                    </tr>
-                  ))}
-                </React.Fragment>
-              ))
-            )}
-          </tbody>
+                {row.extraLines?.map((extra) => (
+                  <tr
+                    key={extra.id}
+                    className="bg-amber-50/70 border-t border-dashed border-amber-200/90 text-slate-700 print-avoid-break"
+                  >
+                    <td className="py-1.5 px-2 text-center text-amber-500 font-mono text-[10px]">
+                      ↳
+                    </td>
+                    <td colSpan={5} className="py-1.5 px-3">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[9px] font-extrabold uppercase tracking-wider text-amber-800 bg-amber-200/90 px-1.5 py-0.5 rounded">
+                          Tambahan Biaya
+                        </span>
+                        <span className="text-[10px] text-slate-700 font-medium">
+                          {extra.keterangan}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-1.5 px-3 text-right tabular-nums font-bold text-amber-900 text-xs whitespace-nowrap">
+                      +{formatRupiah(extra.nominal)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            ))
+          )}
         </table>
       </div>
 
       {/* BLOK TOTAL & TERBILANG (SATU KESATUAN, TIDAK TERPOTONG & TIDAK BERULANG) */}
       <div className="relative z-10 print-avoid-break mb-6">
-        <div className="border-t-2 border-slate-900 font-black bg-blue-50/70 text-slate-900 py-3 px-3 flex items-center justify-end gap-4 sm:gap-6 mb-4">
+        <div className="border-t-2 border-slate-900 font-black bg-blue-50/70 text-slate-900 py-3 px-3 flex items-center justify-end gap-4 sm:gap-6 print:gap-6 mb-4">
           <span className="uppercase text-xs text-blue-950 font-black text-right">
             TOTAL JUMLAH TAGIHAN:
           </span>
-          <span className="tabular-nums text-base sm:text-lg text-blue-700 font-black whitespace-nowrap text-right">
+          <span className="tabular-nums text-base sm:text-lg print:text-lg text-blue-700 font-black whitespace-nowrap text-right">
             {formatRupiah(totalTagihan)}
           </span>
         </div>
@@ -259,14 +267,14 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
           <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
             TERBILANG:
           </span>
-          <p className="font-serif italic font-bold text-slate-800 mt-0.5 text-xs sm:text-sm">
+          <p className="font-serif italic font-bold text-slate-800 mt-0.5 text-xs sm:text-sm print:text-sm">
             # {angkaTerbilang(totalTagihan)} #
           </p>
         </div>
       </div>
 
       {/* INFORMASI PEMBAYARAN */}
-      <div className="relative z-10 print-avoid-break grid grid-cols-1 sm:grid-cols-2 gap-6 pt-4 border-t border-slate-200 text-xs">
+      <div className="relative z-10 print-avoid-break grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-6 pt-4 border-t border-slate-200 text-xs">
         <div className="space-y-1.5">
           <span className="text-xs font-bold text-slate-900 uppercase tracking-wider block">
             Informasi Pembayaran:
@@ -277,7 +285,7 @@ export const InvoicePrintableSheet: React.FC<InvoicePrintableSheetProps> = ({
                 <CreditCard className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                 <span>Bank Transfer: BCA</span>
               </span>
-              <mark className="px-2.5 py-0.5 rounded-md bg-amber-200/95 text-amber-950 font-mono font-black text-xs sm:text-sm tracking-wider border border-amber-300 shadow-2xs">
+              <mark className="px-2.5 py-0.5 rounded-md bg-amber-200/95 text-amber-950 font-mono font-black text-xs sm:text-sm print:text-sm tracking-wider border border-amber-300 shadow-2xs">
                 604 - 203 - 5544
               </mark>
             </div>

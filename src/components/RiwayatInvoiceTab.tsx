@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Printer,
   Copy,
@@ -17,6 +17,7 @@ import {
   CheckSquare,
   Square,
   AlertTriangle,
+  MoreVertical,
 } from 'lucide-react';
 import {
   ActivityEntry,
@@ -42,6 +43,10 @@ import {
   InvoicePrintableSheet,
   PrintableInvoiceRow,
 } from './InvoicePrintableSheet';
+import {
+  buildPrintablePropsFromInvoiceRecord,
+  triggerWindowPrintWithTitle,
+} from '../utils/invoicePrintHelpers';
 
 export interface UpdateInvoiceGroupPayload {
   group: InvoiceGroup;
@@ -132,8 +137,27 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
   const [copied, setCopied] = useState(false);
   const [isMissingDateExpanded, setIsMissingDateExpanded] = useState(false);
 
-  // Modal states
+  // Modal & action menu states
   const [reprintGroup, setReprintGroup] = useState<InvoiceGroup | null>(null);
+  const [openActionMenuKey, setOpenActionMenuKey] = useState<string | null>(null);
+  const reprintCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    const handleCloseMenu = () => setOpenActionMenuKey(null);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenActionMenuKey(null);
+      }
+    };
+    document.addEventListener('click', handleCloseMenu);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('click', handleCloseMenu);
+      document.removeEventListener('keydown', handleKeyDown);
+      reprintCleanupRef.current?.();
+      reprintCleanupRef.current = null;
+    };
+  }, []);
 
   const [editGroup, setEditGroup] = useState<InvoiceGroup | null>(null);
   const [editNoInvoice, setEditNoInvoice] = useState('');
@@ -323,17 +347,26 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
   };
 
   const triggerWindowPrint = () => {
-    const isDarkActive = document.documentElement.classList.contains('dark');
-    if (isDarkActive) {
-      document.documentElement.classList.remove('dark');
-    }
+    reprintCleanupRef.current?.();
+    reprintCleanupRef.current = triggerWindowPrintWithTitle(null);
+  };
 
-    setTimeout(() => {
-      window.print();
-      if (isDarkActive) {
-        document.documentElement.classList.add('dark');
-      }
-    }, 80);
+  const handlePrintGroupPdf = (group: InvoiceGroup) => {
+    setOpenActionMenuKey(null);
+    setReprintGroup(group);
+    reprintCleanupRef.current?.();
+    reprintCleanupRef.current = triggerWindowPrintWithTitle(group.invoiceNo);
+  };
+
+  const handleTriggerReprintDialogPrint = (invoiceNo: string) => {
+    reprintCleanupRef.current?.();
+    reprintCleanupRef.current = triggerWindowPrintWithTitle(invoiceNo);
+  };
+
+  const handleCloseReprintModal = () => {
+    reprintCleanupRef.current?.();
+    reprintCleanupRef.current = null;
+    setReprintGroup(null);
   };
 
   const handleCopyWhatsApp = () => {
@@ -637,70 +670,15 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
   const buildReprintSheetProps = (group: InvoiceGroup) => {
     const rec = group.invoiceRecord;
     if (rec) {
-      const rows: PrintableInvoiceRow[] = rec.items.map((item, idx) => {
-        const matchedBook = books.find(
-          (b) => (item.bookId && b.id === item.bookId) || b.no === item.bookNo
-        );
-        const revFee = item.biayaRevisiSnapshot || 0;
-        const paidCount = item.revisiBerbayarSnapshot || 0;
-        const tarif = item.tarifRevisiSnapshot || 0;
-        return {
-          rowKey: `rep-rec-${item.bookId || item.bookNo}-${idx}`,
-          task: rec.defaultTask || 'Layout',
-          tglSelesai: matchedBook
-            ? resolveBookCompletionDate(matchedBook, completionDateOptions)
-            : null,
-          judul: item.judul,
-          penulis: item.penulis,
-          paket: item.paket,
-          halaman: item.halaman,
-          nilaiJasa: item.nilaiJasa,
-          isTagihanTambahan: item.itemType === 'tagihan_tambahan',
-          keteranganTambahan: item.keteranganTambahan || null,
-          revisionLine:
-            revFee > 0
-              ? {
-                  fee: revFee,
-                  paidCount,
-                  description:
-                    tarif > 0
-                      ? `${paidCount} revisi melebihi batas gratis × ${formatRupiah(tarif)}`
-                      : `${paidCount} revisi berbayar`,
-                }
-              : null,
-          extraLines: (item.extraFees || []).map((ef) => ({
-            id: ef.id,
-            keterangan: ef.keterangan,
-            nominal: ef.nominal,
-          })),
-        };
+      return buildPrintablePropsFromInvoiceRecord(rec, {
+        books,
+        completionDateOptions,
+        derivedPaymentStatus: group.status,
       });
-
-      return {
-        noInvoice: rec.noInvoice,
-        tglInvoice: rec.tglInvoice,
-        dueDate: rec.dueDate,
-        dueDateDays: rec.dueDateDays,
-        clientName: rec.clientName,
-        clientAddress: rec.clientAddress || '',
-        statusLabel:
-          group.status === 'Batal'
-            ? 'Dibatalkan'
-            : group.status === 'Lunas'
-            ? 'Lunas'
-            : 'Menunggu Pembayaran',
-        statusTone: (group.status === 'Batal'
-          ? 'slate'
-          : group.status === 'Lunas'
-          ? 'emerald'
-          : 'amber') as 'amber' | 'emerald' | 'slate',
-        isDraft: false,
-        rows,
-        totalTagihan: rec.totalTagihan,
-      };
     }
 
     const baseDate = group.tglInvoice || getTodayIsoDate();
+    const isVoided = group.status === 'Batal';
     const rows: PrintableInvoiceRow[] = group.rows.map((r) => ({
       rowKey: r.rowKey,
       task: 'Layout',
@@ -731,12 +709,18 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
       dueDateDays: 14,
       clientName: 'Penerbit Akademia Pustaka',
       clientAddress: '',
-      statusLabel: group.status === 'Lunas' ? 'Lunas' : 'Menunggu Pembayaran',
-      statusTone: (group.status === 'Lunas' ? 'emerald' : 'amber') as
-        | 'amber'
-        | 'emerald'
-        | 'slate',
+      statusLabel: isVoided
+        ? 'Dibatalkan'
+        : group.status === 'Lunas'
+        ? 'Lunas'
+        : 'Menunggu Pembayaran',
+      statusTone: (isVoided
+        ? 'slate'
+        : group.status === 'Lunas'
+        ? 'emerald'
+        : 'amber') as 'amber' | 'emerald' | 'slate',
       isDraft: false,
+      watermarkText: isVoided ? 'DIBATALKAN' : null,
       rows,
       totalTagihan: group.totalTagihan,
     };
@@ -962,56 +946,89 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                                 rowSpan={rowCount}
                                 className="no-print print:hidden py-2 px-2 border border-slate-200 dark:border-slate-700 align-top"
                               >
-                                {!isVoidSection ? (
-                                  <div className="flex flex-wrap items-center justify-center gap-1 min-w-[120px]">
-                                    <button
-                                      type="button"
-                                      onClick={() => setReprintGroup(group)}
-                                      title="Cetak ulang invoice resmi"
-                                      className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300 text-slate-700 dark:text-slate-200 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
+                                <div className="relative flex flex-wrap items-center justify-center gap-1 min-w-[148px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePrintGroupPdf(group)}
+                                    title="Cetak atau simpan invoice sebagai PDF"
+                                    className="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
+                                  >
+                                    <Printer className="w-3 h-3" />
+                                    <span>Cetak / Simpan PDF</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const menuId = `desktop-${group.groupKey}`;
+                                      setOpenActionMenuKey((prev) =>
+                                        prev === menuId ? null : menuId
+                                      );
+                                    }}
+                                    aria-label={`Menu aksi invoice ${group.invoiceNo}`}
+                                    aria-expanded={openActionMenuKey === `desktop-${group.groupKey}`}
+                                    title="Menu aksi invoice"
+                                    className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+                                  >
+                                    <MoreVertical className="w-3.5 h-3.5" />
+                                  </button>
+
+                                  {openActionMenuKey === `desktop-${group.groupKey}` && (
+                                    <div
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="absolute right-0 top-full mt-1 z-30 w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1 text-left"
                                     >
-                                      <Printer className="w-3 h-3" />
-                                      <span>Cetak Ulang</span>
-                                    </button>
-                                    {onUpdateInvoiceGroup && (
                                       <button
                                         type="button"
-                                        onClick={() => openEditModal(group)}
-                                        title="Edit nomor, tanggal, atau status bayar invoice"
-                                        aria-label={`Edit invoice ${group.invoiceNo}`}
-                                        className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+                                        onClick={() => handlePrintGroupPdf(group)}
+                                        className="w-full px-3 py-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-700 dark:hover:text-blue-300 flex items-center gap-2 transition-colors"
                                       >
-                                        <Pencil className="w-3 h-3" />
+                                        <Printer className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                                        <span>Cetak / Simpan PDF</span>
                                       </button>
-                                    )}
-                                    {!group.tglKirim && onMarkInvoiceSent && (
-                                      <button
-                                        type="button"
-                                        onClick={() => openSendModal(group)}
-                                        title="Tandai invoice sudah dikirim ke klien"
-                                        className="px-2 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 text-blue-700 dark:text-blue-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
-                                      >
-                                        <Send className="w-3 h-3" />
-                                        <span>Tandai Terkirim</span>
-                                      </button>
-                                    )}
-                                    {group.status === 'Belum Dibayar' && onVoidInvoice && (
-                                      <button
-                                        type="button"
-                                        onClick={() => openVoidModal(group)}
-                                        title="Batalkan invoice ini"
-                                        className="px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
-                                      >
-                                        <Ban className="w-3 h-3" />
-                                        <span>Batalkan</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <span className="text-[10px] text-slate-400 italic block text-center">
-                                    Dibatalkan
-                                  </span>
-                                )}
+                                      {!isVoidSection && onUpdateInvoiceGroup && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenActionMenuKey(null);
+                                            openEditModal(group);
+                                          }}
+                                          className="w-full px-3 py-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 transition-colors"
+                                        >
+                                          <Pencil className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                          <span>Edit Invoice</span>
+                                        </button>
+                                      )}
+                                      {!isVoidSection && onMarkInvoiceSent && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenActionMenuKey(null);
+                                            openSendModal(group);
+                                          }}
+                                          className="w-full px-3 py-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 transition-colors"
+                                        >
+                                          <Send className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                                          <span>{group.tglKirim ? 'Ubah Tgl Kirim' : 'Tandai Terkirim'}</span>
+                                        </button>
+                                      )}
+                                      {!isVoidSection && group.status === 'Belum Dibayar' && onVoidInvoice && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenActionMenuKey(null);
+                                            openVoidModal(group);
+                                          }}
+                                          className="w-full px-3 py-2 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2 transition-colors"
+                                        >
+                                          <Ban className="w-3.5 h-3.5 shrink-0" />
+                                          <span>Batalkan Invoice</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
                               </td>
                             </>
                           )}
@@ -1133,48 +1150,101 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                       </span>
                     </div>
 
-                    {!isVoidSection && (
-                      <div className="no-print pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
+                    <div className="no-print pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 relative">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
                         <button
                           type="button"
-                          onClick={() => setReprintGroup(group)}
-                          className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1"
+                          onClick={() => handlePrintGroupPdf(group)}
+                          className="min-h-[44px] px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 text-xs font-bold inline-flex items-center gap-1.5"
                         >
-                          <Printer className="w-3.5 h-3.5" />
-                          <span>Cetak Ulang</span>
+                          <Printer className="w-4 h-4" />
+                          <span>Cetak / Simpan PDF</span>
                         </button>
-                        {onUpdateInvoiceGroup && (
+                        {!isVoidSection && onUpdateInvoiceGroup && (
                           <button
                             type="button"
                             onClick={() => openEditModal(group)}
-                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1"
+                            className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                             <span>Edit</span>
                           </button>
                         )}
-                        {onMarkInvoiceSent && (
-                          <button
-                            type="button"
-                            onClick={() => openSendModal(group)}
-                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 text-[11px] font-bold inline-flex items-center gap-1"
+                      </div>
+
+                      <div className="relative shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const menuId = `mobile-${group.groupKey}`;
+                            setOpenActionMenuKey((prev) =>
+                              prev === menuId ? null : menuId
+                            );
+                          }}
+                          aria-label={`Menu aksi invoice ${group.invoiceNo}`}
+                          aria-expanded={openActionMenuKey === `mobile-${group.groupKey}`}
+                          className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center transition-colors"
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </button>
+
+                        {openActionMenuKey === `mobile-${group.groupKey}` && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="absolute right-0 bottom-full mb-1.5 z-30 w-52 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 text-left"
                           >
-                            <Send className="w-3.5 h-3.5" />
-                            <span>{group.tglKirim ? 'Ubah Tgl Kirim' : 'Tandai Terkirim'}</span>
-                          </button>
-                        )}
-                        {group.status === 'Belum Dibayar' && onVoidInvoice && (
-                          <button
-                            type="button"
-                            onClick={() => openVoidModal(group)}
-                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold inline-flex items-center gap-1"
-                          >
-                            <Ban className="w-3.5 h-3.5" />
-                            <span>Batalkan</span>
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePrintGroupPdf(group)}
+                              className="w-full min-h-[44px] px-3.5 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-blue-50 dark:hover:bg-blue-950/50 flex items-center gap-2.5"
+                            >
+                              <Printer className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                              <span>Cetak / Simpan PDF</span>
+                            </button>
+                            {!isVoidSection && onUpdateInvoiceGroup && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenActionMenuKey(null);
+                                  openEditModal(group);
+                                }}
+                                className="w-full min-h-[44px] px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                              >
+                                <Pencil className="w-4 h-4 text-slate-500 shrink-0" />
+                                <span>Edit Invoice</span>
+                              </button>
+                            )}
+                            {!isVoidSection && onMarkInvoiceSent && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenActionMenuKey(null);
+                                  openSendModal(group);
+                                }}
+                                className="w-full min-h-[44px] px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                              >
+                                <Send className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                                <span>{group.tglKirim ? 'Ubah Tgl Kirim' : 'Tandai Terkirim'}</span>
+                              </button>
+                            )}
+                            {!isVoidSection && group.status === 'Belum Dibayar' && onVoidInvoice && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenActionMenuKey(null);
+                                  openVoidModal(group);
+                                }}
+                                className="w-full min-h-[44px] px-3.5 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2.5"
+                              >
+                                <Ban className="w-4 h-4 shrink-0" />
+                                <span>Batalkan Invoice</span>
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
+                    </div>
                   </div>
                 );
               })}
@@ -1605,38 +1675,40 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
           )}
       </div>
 
-      {/* ==================== MODAL 1: CETAK ULANG INVOICE RESMI (TANPA WATERMARK) ==================== */}
+      {/* ==================== MODAL 1: CETAK ULANG INVOICE RESMI (SNAPSHOT) ==================== */}
       {reprintGroup && (
         <div
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs overflow-y-auto p-3 sm:p-6 print:static print:inset-auto print:bg-white print:p-0"
-          onClick={() => setReprintGroup(null)}
+          onClick={handleCloseReprintModal}
         >
           <div
             className="mx-auto max-w-4xl space-y-3 print:max-w-none print:space-y-0"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="no-print print:hidden bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:px-5 border border-slate-200 dark:border-slate-800 shadow-lg flex items-center justify-between gap-3">
+            <div className="no-print print:hidden bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:px-5 border border-slate-200 dark:border-slate-800 shadow-lg flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider block">
-                  Cetak Ulang Invoice Resmi
+                  {reprintGroup.status === 'Batal'
+                    ? 'Cetak Invoice Dibatalkan (Snapshot)'
+                    : 'Cetak Ulang Invoice Resmi (Snapshot)'}
                 </span>
                 <span className="text-sm font-extrabold text-slate-900 dark:text-white font-mono truncate block">
                   {reprintGroup.invoiceNo}
                 </span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
                 <button
                   type="button"
-                  onClick={triggerWindowPrint}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                  onClick={() => handleTriggerReprintDialogPrint(reprintGroup.invoiceNo)}
+                  className="flex-1 sm:flex-initial min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shadow-sm"
                 >
                   <Printer className="w-4 h-4" />
                   <span>Cetak / Simpan PDF</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setReprintGroup(null)}
-                  className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1"
+                  onClick={handleCloseReprintModal}
+                  className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center justify-center gap-1.5"
                 >
                   <X className="w-4 h-4" />
                   <span>Tutup</span>

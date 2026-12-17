@@ -79,10 +79,12 @@
     position: absolute !important;
     left: 0 !important;
     top: 0 !important;
-    width: 100% !important;
-    max-width: 100% !important;
+    width: 210mm !important;
+    min-width: 210mm !important;
+    max-width: 210mm !important;
+    box-sizing: border-box !important;
     margin: 0 !important;
-    padding: 10mm 14mm !important;
+    padding: 12mm 14mm !important;
     background-color: #ffffff !important;
     background: #ffffff !important;
     color: #0f172a !important;
@@ -114,6 +116,7 @@
 
   /* Hindari baris buku dan blok total/terbilang terpotong antar halaman */
   .printable-report tr,
+  .printable-report tbody.print-avoid-break,
   .print-avoid-break {
     break-inside: avoid;
     page-break-inside: avoid;
