@@ -10,12 +10,17 @@ export interface AppVersionEntry {
  * - "Besar:" menaikkan angka depan dan mereset angka belakang ke 0 (mis. 1.0 -> 2.0)
  * - "Kecil:" menaikkan angka belakang saja (mis. 1.0 -> 1.1 -> 1.2)
  */
-export const APP_VERSION = '6.3';
+export const APP_VERSION = '6.4';
 
 /**
  * Riwayat versi aplikasi (diurutkan dari terbaru ke terlama).
  */
 export const APP_VERSION_HISTORY: readonly AppVersionEntry[] = [
+  {
+    version: '6.4',
+    date: '23 Des 2026',
+    description: 'Tambah tombol utama Tandai Lunas pada kartu dan baris invoice belum dibayar di Riwayat Invoice beserta dialog konfirmasi Nomor Invoice, Total Tagihan, dan input Tgl Bayar',
+  },
   {
     version: '6.3',
     date: '16 Des 2026',
