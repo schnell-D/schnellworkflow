@@ -1277,15 +1277,19 @@ export default function App() {
 
       if (group.invoiceRecord?.id) {
         const recordUpdates: Partial<InvoiceRecord> = {};
-        if (noInvoice) recordUpdates.noInvoice = noInvoice;
-        if (tglInvoice) {
+        if (noInvoice && noInvoice !== group.invoiceRecord.noInvoice) {
+          recordUpdates.noInvoice = noInvoice;
+        }
+        if (tglInvoice && tglInvoice !== group.invoiceRecord.tglInvoice) {
           recordUpdates.tglInvoice = tglInvoice;
           recordUpdates.dueDate = addDaysIso(
             tglInvoice,
             group.invoiceRecord.dueDateDays || 14
           );
         }
-        await updateInvoiceRecord(currentUser.uid, group.invoiceRecord.id, recordUpdates);
+        if (Object.keys(recordUpdates).length > 0) {
+          await updateInvoiceRecord(currentUser.uid, group.invoiceRecord.id, recordUpdates);
+        }
       }
 
       if (

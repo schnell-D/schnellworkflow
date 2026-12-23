@@ -20,6 +20,7 @@ import {
   MoreVertical,
   Download,
   Loader2,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   ActivityEntry,
@@ -184,6 +185,11 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
   const [voidReason, setVoidReason] = useState('');
   const [voidError, setVoidError] = useState<string | null>(null);
   const [isSavingVoid, setIsSavingVoid] = useState(false);
+
+  const [payGroup, setPayGroup] = useState<InvoiceGroup | null>(null);
+  const [payDate, setPayDate] = useState(() => getTodayIsoDate());
+  const [payError, setPayError] = useState<string | null>(null);
+  const [isSavingPay, setIsSavingPay] = useState(false);
 
   const [isLegacyModalOpen, setIsLegacyModalOpen] = useState(false);
   const [legacySelectedBookKeys, setLegacySelectedBookKeys] = useState<string[]>([]);
@@ -686,6 +692,39 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
     }
   };
 
+  const openPayModal = (group: InvoiceGroup) => {
+    setPayGroup(group);
+    setPayDate(getTodayIsoDate());
+    setPayError(null);
+  };
+
+  const handleSubmitPayModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payGroup || !onUpdateInvoiceGroup || isSavingPay) return;
+
+    const cleanPayDate = payDate.trim() || getTodayIsoDate();
+    if (!cleanPayDate) {
+      setPayError('Tanggal bayar wajib diisi.');
+      return;
+    }
+
+    setPayError(null);
+    setIsSavingPay(true);
+    const ok = await onUpdateInvoiceGroup({
+      group: payGroup,
+      noInvoice: payGroup.hasSavedInvoiceNo ? payGroup.invoiceNo : null,
+      tglInvoice: payGroup.tglInvoice,
+      statusBayar: 'Lunas',
+      tglDibayar: cleanPayDate,
+    });
+    setIsSavingPay(false);
+    if (ok) {
+      setPayGroup(null);
+    } else {
+      setPayError('Gagal menyimpan status pelunasan. Silakan coba lagi.');
+    }
+  };
+
   const buildReprintSheetProps = (group: InvoiceGroup): InvoicePrintableSheetProps => {
     const rec = group.invoiceRecord;
     if (rec) {
@@ -965,7 +1004,21 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                                 rowSpan={rowCount}
                                 className="no-print print:hidden py-2 px-2 border border-slate-200 dark:border-slate-700 align-top"
                               >
-                                <div className="relative flex flex-wrap items-center justify-center gap-1 min-w-[148px]">
+                                <div className="relative flex flex-wrap items-center justify-center gap-1 min-w-[168px]">
+                                  {!isVoidSection &&
+                                    group.status === 'Belum Dibayar' &&
+                                    onUpdateInvoiceGroup && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openPayModal(group)}
+                                        title="Tandai invoice ini sudah dibayar (Lunas)"
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-2xs transition-colors whitespace-nowrap"
+                                      >
+                                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                        <span>Tandai Lunas</span>
+                                      </button>
+                                    )}
+
                                   <button
                                     type="button"
                                     disabled={Boolean(downloadingGroupKey)}
@@ -1010,6 +1063,21 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                                       onClick={(e) => e.stopPropagation()}
                                       className="absolute right-0 top-full mt-1 z-30 w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1 text-left"
                                     >
+                                      {!isVoidSection &&
+                                        group.status === 'Belum Dibayar' &&
+                                        onUpdateInvoiceGroup && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setOpenActionMenuKey(null);
+                                              openPayModal(group);
+                                            }}
+                                            className="w-full px-3 py-2 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 flex items-center gap-2 transition-colors"
+                                          >
+                                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                            <span>Tandai Lunas</span>
+                                          </button>
+                                        )}
                                       <button
                                         type="button"
                                         disabled={Boolean(downloadingGroupKey)}
@@ -1195,6 +1263,18 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
 
                     <div className="no-print pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 relative">
                       <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                        {!isVoidSection &&
+                          group.status === 'Belum Dibayar' &&
+                          onUpdateInvoiceGroup && (
+                            <button
+                              type="button"
+                              onClick={() => openPayModal(group)}
+                              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors"
+                            >
+                              <CheckCircle2 className="w-4 h-4 shrink-0" />
+                              <span>Tandai Lunas</span>
+                            </button>
+                          )}
                         <button
                           type="button"
                           disabled={Boolean(downloadingGroupKey)}
@@ -1249,6 +1329,21 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
                             onClick={(e) => e.stopPropagation()}
                             className="absolute right-0 bottom-full mb-1.5 z-30 w-52 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 text-left"
                           >
+                            {!isVoidSection &&
+                              group.status === 'Belum Dibayar' &&
+                              onUpdateInvoiceGroup && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenActionMenuKey(null);
+                                    openPayModal(group);
+                                  }}
+                                  className="w-full min-h-[44px] px-3.5 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 flex items-center gap-2.5"
+                                >
+                                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                                  <span>Tandai Lunas</span>
+                                </button>
+                              )}
                             <button
                               type="button"
                               disabled={Boolean(downloadingGroupKey)}
@@ -2296,6 +2391,104 @@ export const RiwayatInvoiceTab: React.FC<RiwayatInvoiceTabProps> = ({
               >
                 <Ban className="w-3.5 h-3.5" />
                 <span>{isSavingVoid ? 'Membatalkan...' : 'Batalkan Invoice'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL 6: KONFIRMASI TANDAI LUNAS ==================== */}
+      {payGroup && (
+        <div
+          className="no-print print:hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/50 backdrop-blur-xs"
+          onClick={() => !isSavingPay && setPayGroup(null)}
+        >
+          <form
+            onSubmit={handleSubmitPayModal}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-sm bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]"
+          >
+            <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div className="min-w-0">
+                <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider block">
+                  Konfirmasi Pelunasan Invoice
+                </span>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white mt-0.5">
+                  Tandai Invoice Sudah Dibayar
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingPay}
+                onClick={() => setPayGroup(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                aria-label="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {payError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                {payError}
+              </div>
+            )}
+
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-500 dark:text-slate-400 font-semibold">
+                  Nomor Invoice
+                </span>
+                <span className="font-mono font-extrabold text-slate-900 dark:text-white text-right">
+                  {payGroup.invoiceNo}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-xs pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                <span className="text-slate-500 dark:text-slate-400 font-semibold">
+                  Total Tagihan
+                </span>
+                <span className="text-sm font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums text-right">
+                  {formatRupiah(payGroup.totalTagihan)}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {payGroup.rows.length} item · Tgl Invoice: {formatDateIndo(payGroup.tglInvoice)}
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="mark-paid-tgl-bayar"
+                className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5"
+              >
+                Tgl Bayar <span className="text-rose-500">*</span>
+              </label>
+              <input
+                id="mark-paid-tgl-bayar"
+                type="date"
+                required
+                value={payDate}
+                onChange={(e) => setPayDate(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isSavingPay}
+                onClick={() => setPayGroup(null)}
+                className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingPay}
+                className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isSavingPay ? 'Menyimpan...' : 'Konfirmasi Lunas'}</span>
               </button>
             </div>
           </form>
